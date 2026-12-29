@@ -1,0 +1,25 @@
+*.iml
+.gradle/
+/local.properties
+/.idea/
+.DS_Store
+/build/
+/captures/
+.externalNativeBuild/
+.cxx/
+app/build/
+__pycache__/
+*.pyc
+.kotlin/
+*.log
+
+# 서명키·비밀값 파일은 저장소·소스 zip에 절대 포함하지 않는다 (v1.3.3)
+*.keystore
+*.jks
+*.p12
+tesla-camera-alert-signing/
+
+# 임시 Gradle 홈·JVM 로그
+?/
+hs_err_pid*.log
+replay_pid*.log

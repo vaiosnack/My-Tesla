@@ -1,0 +1,163 @@
+package com.example.teslacam.service
+
+import android.bluetooth.BluetoothDevice
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import com.example.teslacam.data.AppPreferences
+import com.example.teslacam.data.BoardingAlertPolicy
+import com.example.teslacam.tesla.ParkingSnapshotHelper
+import com.example.teslacam.tesla.TeslaParkingCheckReceiver
+import com.example.teslacam.tesla.TeslaRepository
+import com.example.teslacam.util.BluetoothConnectionChecker
+import com.example.teslacam.util.BluetoothConnectionRules
+import com.example.teslacam.util.BluetoothConnectionRules.ConnectionTransition
+import com.example.teslacam.util.BluetoothDeviceMatcher
+import com.example.teslacam.util.BluetoothEventDeduplicator
+import com.example.teslacam.util.PermissionHelper
+
+/**
+ * 시스템 Bluetooth 연결/해제 브로드캐스트를 받아 탑승·하차를 감지한다.
+ *
+ * - 탑승(ACL_CONNECTED · A2DP · HEADSET 연결): 「탑승 시 알림 자동 ON」이 켜져 있으면 알림을 ON으로 바꾸고
+ *   포그라운드 서비스를 시작한다. 같은 연결의 중복 이벤트는 [BluetoothEventDeduplicator]로 걸러 낸다.
+ * - 하차(최종 연결 해제): 알림을 OFF로 바꾸고 서비스를 멈추고, 주차 위치를 저장한다(테슬라 연동 시 90초 뒤 차량 좌표로 보강).
+ */
+class BluetoothReceiver : BroadcastReceiver() {
+
+    override fun onReceive(context: Context, intent: Intent) {
+        val action = intent.action
+        val profileState: Int? = if (BluetoothConnectionRules.isProfileStateAction(action)) {
+            if (intent.hasExtra(BluetoothConnectionRules.EXTRA_STATE)) {
+                intent.getIntExtra(BluetoothConnectionRules.EXTRA_STATE, BluetoothConnectionRules.NO_STATE)
+            } else {
+                null
+            }
+        } else {
+            null
+        }
+        val transition = BluetoothConnectionRules.transitionFor(action, profileState) ?: return
+        handleEvent(context, intent, action, transition)
+    }
+
+    private fun handleEvent(
+        context: Context,
+        intent: Intent,
+        action: String?,
+        transition: ConnectionTransition
+    ) {
+        val prefs = AppPreferences(context)
+        if (!PermissionHelper.hasBluetoothConnectPermission(context)) {
+            Log.w(TAG, "BLUETOOTH_CONNECT 권한이 없어 기기 이름을 확인할 수 없습니다.")
+            return
+        }
+
+        val device = extractDevice(intent) ?: return
+        val deviceAddress = BluetoothConnectionChecker.readDeviceAddress(device)
+        val deviceNames = BluetoothConnectionChecker.readDeviceNames(device)
+        val matched = BluetoothDeviceMatcher.matchesTargetDevice(
+            deviceAddress = deviceAddress,
+            deviceNames = deviceNames,
+            selectedAddress = prefs.selectedBtDeviceAddress,
+            keyword = prefs.btKeyword
+        )
+        if (!matched) return
+
+        val key = BluetoothConnectionRules.deviceKey(deviceAddress, deviceNames.firstOrNull())
+        when (transition) {
+            ConnectionTransition.CONNECTED -> handleConnected(context, prefs, key)
+            ConnectionTransition.DISCONNECTED -> {
+                val isAclDisconnect = BluetoothConnectionRules.isAclDisconnect(action)
+                if (!isAclDisconnect && BluetoothConnectionChecker.isTargetDeviceConnected(context, prefs)) {
+                    Log.i(TAG, "다른 블루투스 프로필이 아직 연결되어 있어 해제 처리를 보류합니다.")
+                    return
+                }
+                handleDisconnected(context, prefs, key, goAsync())
+            }
+        }
+    }
+
+    private fun handleConnected(context: Context, prefs: AppPreferences, deviceKey: String) {
+        val now = SystemClock.elapsedRealtime()
+        if (!deduplicator.shouldHandleConnect(deviceKey, now)) {
+            Log.d(TAG, "중복 연결 이벤트 무시(같은 기기 짧은 시간 내 재수신)")
+            return
+        }
+        TeslaParkingCheckReceiver.cancelCheck(context)
+        // 새 연결(새 운전)에서는 이전의 수동 중지 상태를 풀어 자동 ON이 다시 동작하게 한다.
+        if (prefs.autoStartManualStop) prefs.autoStartManualStop = false
+
+        val action = BoardingAlertPolicy.onBoarding(
+            autoAlertOnBoard = prefs.autoAlertsOnBoard,
+            manualStopped = prefs.autoStartManualStop,
+            alreadyOn = MyTeslaService.isRunning()
+        )
+        if (action != BoardingAlertPolicy.BoardAction.TURN_ON_AND_START) return
+
+        if (!PermissionHelper.canAutoStart(context)) {
+            Log.w(TAG, "위치/백그라운드 위치 권한이 준비되지 않아 자동 시작을 건너뜁니다.")
+            AutoStartNotifier.notifyMissingPermissions(context)
+            return
+        }
+        prefs.alertsEnabled = true
+        if (AutoStartSupport.startServiceSafely(context, source = "BluetoothReceiver")) {
+            Log.i(TAG, "차량 블루투스 연결 감지: 알림 ON · 서비스 시작")
+        }
+    }
+
+    private fun handleDisconnected(
+        context: Context,
+        prefs: AppPreferences,
+        deviceKey: String,
+        pendingResult: BroadcastReceiver.PendingResult? = null
+    ) {
+        val now = SystemClock.elapsedRealtime()
+        if (!deduplicator.shouldHandleDisconnect(deviceKey, now)) {
+            Log.d(TAG, "중복 해제 이벤트 무시(같은 기기 짧은 시간 내 재수신)")
+            pendingResult?.finish()
+            return
+        }
+        // 하차: 알림 OFF
+        prefs.alertsEnabled = BoardingAlertPolicy.onLeaving()
+        if (MyTeslaService.isRunning()) {
+            MyTeslaService.stop(context)
+            Log.i(TAG, "차량 블루투스 연결 해제 감지: 알림 OFF · 서비스 중지")
+        }
+        handleParkingOnDisconnect(context, prefs, pendingResult)
+    }
+
+    private fun handleParkingOnDisconnect(
+        context: Context,
+        prefs: AppPreferences,
+        pendingResult: BroadcastReceiver.PendingResult? = null
+    ) {
+        val wantVehicleCheck = prefs.teslaEnabled &&
+            (prefs.parkingSnapshotEnabled || prefs.chargeAlertEnabled) &&
+            TeslaRepository.getInstance(context).hasStoredCredentials()
+        ParkingSnapshotHelper.saveOnBtDisconnect(
+            context = context,
+            pendingResult = pendingResult,
+            vehicleCheckPending = wantVehicleCheck
+        )
+        if (wantVehicleCheck) {
+            TeslaParkingCheckReceiver.scheduleCheck(context)
+        }
+    }
+
+    private fun extractDevice(intent: Intent): BluetoothDevice? {
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE, BluetoothDevice::class.java)
+        } else {
+            @Suppress("DEPRECATION")
+            intent.getParcelableExtra(BluetoothDevice.EXTRA_DEVICE)
+        }
+    }
+
+    companion object {
+        private const val TAG = "BluetoothReceiver"
+        private val deduplicator = BluetoothEventDeduplicator()
+    }
+}

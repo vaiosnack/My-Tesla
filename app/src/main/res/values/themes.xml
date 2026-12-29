@@ -1,0 +1,32 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Theme.TeslaCam" parent="Theme.Material3.DayNight.NoActionBar">
+        <item name="colorPrimary">@color/primary</item>
+        <item name="colorOnPrimary">@color/on_primary</item>
+        <item name="colorSecondary">@color/primary</item>
+        <item name="colorOnSecondary">@color/on_primary</item>
+        <item name="colorError">@color/error</item>
+        <item name="colorOnError">@color/on_error</item>
+        <item name="colorSurface">@color/surface</item>
+        <item name="colorOnSurface">@color/text_primary</item>
+        <item name="colorOnSurfaceVariant">@color/text_secondary</item>
+        <item name="colorOutline">@color/outline</item>
+        <item name="android:colorBackground">@color/screen_background</item>
+        <item name="android:windowBackground">@color/screen_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+
+    <!-- 운전 간편 화면: 다크/고대비 큰글씨 -->
+    <style name="Theme.TeslaCam.SimpleDrive" parent="Theme.TeslaCam">
+        <item name="colorPrimary">@color/simple_accent</item>
+        <item name="colorOnPrimary">@color/simple_background</item>
+        <item name="colorSurface">@color/simple_background</item>
+        <item name="colorOnSurface">@color/simple_text</item>
+        <item name="colorOnSurfaceVariant">@color/simple_text_muted</item>
+        <item name="android:colorBackground">@color/simple_background</item>
+        <item name="android:windowBackground">@color/simple_background</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+    </style>
+</resources>

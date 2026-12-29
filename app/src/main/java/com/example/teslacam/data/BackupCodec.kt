@@ -70,7 +70,8 @@ object BackupCodec {
         "tesla_safety_check",
         "tesla_low_battery_alert",
         "tesla_parking_snapshot",
-        "tesla_wake_up"
+        "tesla_wake_up",
+        "tesla_connection_verified"
     )
 
     val INT_KEYS = setOf(

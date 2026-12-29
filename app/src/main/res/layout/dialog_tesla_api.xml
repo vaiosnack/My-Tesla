@@ -32,11 +32,11 @@
                 android:layout_width="wrap_content"
                 android:layout_height="wrap_content"
                 android:layout_marginEnd="8dp"
-                android:background="@drawable/bg_badge"
+                android:background="@drawable/bg_pill_neutral"
                 android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp"
+                android:paddingVertical="5dp"
                 android:text="@string/api_status_unset"
-                android:textColor="@color/text_secondary"
+                android:textColor="@color/pill_neutral_text"
                 android:textSize="12sp"
                 android:textStyle="bold" />
 
@@ -87,7 +87,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:hint="@string/api_client_secret">
+            android:hint="@string/api_client_secret"
+            app:expandedHintEnabled="false">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etApiClientSecret"
@@ -103,7 +104,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:hint="@string/api_refresh_token">
+            android:hint="@string/api_refresh_token"
+            app:expandedHintEnabled="false">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etApiRefreshToken"
@@ -135,7 +137,8 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="8dp"
-            android:hint="@string/api_proxy_url">
+            android:hint="@string/api_proxy_url"
+            app:helperText="@string/api_command_proxy_hint">
 
             <com.google.android.material.textfield.TextInputEditText
                 android:id="@+id/etApiProxy"

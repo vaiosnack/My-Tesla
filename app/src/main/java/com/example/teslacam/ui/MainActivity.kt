@@ -4,7 +4,6 @@ import android.Manifest
 import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
-import android.content.res.ColorStateList
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -18,6 +17,7 @@ import android.widget.LinearLayout
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.OnBackPressedCallback
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
@@ -38,14 +38,21 @@ import com.example.teslacam.service.TripHistoryStore
 import com.example.teslacam.service.TripRecord
 import com.example.teslacam.service.TripTracker
 import com.example.teslacam.service.TtsHelper
+import com.example.teslacam.tesla.ApiStatus
 import com.example.teslacam.tesla.ParkingShareFormatter
 import com.example.teslacam.tesla.ParkingSnapshot
+import com.example.teslacam.tesla.TeslaApiConfig
+import com.example.teslacam.tesla.TeslaApiDraft
 import com.example.teslacam.tesla.TeslaCommand
 import com.example.teslacam.tesla.TeslaCommandResult
+import com.example.teslacam.tesla.TeslaFetchResult
 import com.example.teslacam.tesla.TeslaFileStore
 import com.example.teslacam.tesla.TeslaRegion
+import com.example.teslacam.tesla.TeslaRemoteCommandExecutor
 import com.example.teslacam.tesla.TeslaRepository
 import com.example.teslacam.tesla.TeslaSecureStore
+import com.example.teslacam.tesla.TeslaStatusFormatter
+import com.example.teslacam.tesla.TeslaStatusScreenFormatter
 import com.example.teslacam.tesla.TeslaVehicleData
 import com.example.teslacam.util.BluetoothConnectionChecker
 import com.example.teslacam.util.BluetoothDeviceMatcher
@@ -89,18 +96,39 @@ class MainActivity : AppCompatActivity() {
     private lateinit var tvAlertState: TextView
     private lateinit var switchAlert: MaterialSwitch
     private lateinit var tvVehicleName: TextView
-    private lateinit var tvOutsideTemp: TextView
+    private lateinit var btnVehicleDetail: MaterialButton
     private lateinit var tvBatteryPercent: TextView
     private lateinit var tvRangeKm: TextView
+    private lateinit var tvChargeLimitBadge: TextView
     private lateinit var batteryBar: LinearProgressIndicator
-    private lateinit var tvTires: TextView
+    private lateinit var tvBadgeLock: TextView
+    private lateinit var tvBadgeSentry: TextView
+    private lateinit var tvBadgeInside: TextView
+    private lateinit var tvBadgeOutside: TextView
+    private lateinit var tvChargeTires: TextView
     private lateinit var btnClimate: MaterialButton
     private lateinit var btnBriefing: MaterialButton
     private lateinit var btnShareParking: MaterialButton
+    private lateinit var btnTrunkOpen: MaterialButton
+    private lateinit var btnTrunkClose: MaterialButton
+    private lateinit var btnFrunkOpen: MaterialButton
+    private lateinit var btnDoorUnlock: MaterialButton
+    private lateinit var tvCommandStatus: TextView
     private lateinit var tvParkingLocation: TextView
     private lateinit var tvParkingMeta: TextView
     private lateinit var btnOpenMap: MaterialButton
     private lateinit var btnSimpleDrive: MaterialButton
+
+    // 차량 상태 전체
+    private lateinit var vehicleStatusScroll: View
+    private lateinit var btnStatusBack: TextView
+    private lateinit var btnStatusRefresh: MaterialButton
+    private lateinit var tvStatusRefreshStatus: TextView
+    private lateinit var rowsStatusBattery: LinearLayout
+    private lateinit var rowsStatusClimate: LinearLayout
+    private lateinit var rowsStatusSecurity: LinearLayout
+    private lateinit var rowsStatusDriving: LinearLayout
+    private lateinit var bottomNav: BottomNavigationView
 
     // 설정
     private lateinit var tvBtDevice: TextView
@@ -140,6 +168,16 @@ class MainActivity : AppCompatActivity() {
     private var pendingAlertOnAfterPermission = false
     private var suppressSwitchCallback = false
     private var tickCount = 0
+    private var currentVehicleData: TeslaVehicleData? = null
+    private var commandBusy = false
+    private var refreshingStatus = false
+
+    private val statusBackCallback = object : OnBackPressedCallback(false) {
+        override fun handleOnBackPressed() {
+            bottomNav.selectedItemId = R.id.navHome
+            showTab(TAB_HOME)
+        }
+    }
 
     private val timeFormat = SimpleDateFormat("yyyy-MM-dd HH:mm", Locale.KOREA)
     private val shortTimeFormat = SimpleDateFormat("M/d HH:mm", Locale.KOREA)
@@ -200,8 +238,10 @@ class MainActivity : AppCompatActivity() {
         bindViews()
         setupBottomNav()
         setupHome()
+        setupVehicleStatus()
         setupSettings()
         setupRecords()
+        onBackPressedDispatcher.addCallback(this, statusBackCallback)
         loadSettingsToUi()
         renderAlertState()
         renderVehicle(fileStore.loadCachedVehicleData())
@@ -248,18 +288,38 @@ class MainActivity : AppCompatActivity() {
         tvAlertState = findViewById(R.id.tvAlertState)
         switchAlert = findViewById(R.id.switchAlert)
         tvVehicleName = findViewById(R.id.tvVehicleName)
-        tvOutsideTemp = findViewById(R.id.tvOutsideTemp)
+        btnVehicleDetail = findViewById(R.id.btnVehicleDetail)
         tvBatteryPercent = findViewById(R.id.tvBatteryPercent)
         tvRangeKm = findViewById(R.id.tvRangeKm)
+        tvChargeLimitBadge = findViewById(R.id.tvChargeLimitBadge)
         batteryBar = findViewById(R.id.batteryBar)
-        tvTires = findViewById(R.id.tvTires)
+        tvBadgeLock = findViewById(R.id.tvBadgeLock)
+        tvBadgeSentry = findViewById(R.id.tvBadgeSentry)
+        tvBadgeInside = findViewById(R.id.tvBadgeInside)
+        tvBadgeOutside = findViewById(R.id.tvBadgeOutside)
+        tvChargeTires = findViewById(R.id.tvChargeTires)
         btnClimate = findViewById(R.id.btnClimate)
         btnBriefing = findViewById(R.id.btnBriefing)
         btnShareParking = findViewById(R.id.btnShareParking)
+        btnTrunkOpen = findViewById(R.id.btnTrunkOpen)
+        btnTrunkClose = findViewById(R.id.btnTrunkClose)
+        btnFrunkOpen = findViewById(R.id.btnFrunkOpen)
+        btnDoorUnlock = findViewById(R.id.btnDoorUnlock)
+        tvCommandStatus = findViewById(R.id.tvCommandStatus)
         tvParkingLocation = findViewById(R.id.tvParkingLocation)
         tvParkingMeta = findViewById(R.id.tvParkingMeta)
         btnOpenMap = findViewById(R.id.btnOpenMap)
         btnSimpleDrive = findViewById(R.id.btnSimpleDrive)
+
+        vehicleStatusScroll = findViewById(R.id.vehicleStatusScroll)
+        btnStatusBack = findViewById(R.id.btnStatusBack)
+        btnStatusRefresh = findViewById(R.id.btnStatusRefresh)
+        tvStatusRefreshStatus = findViewById(R.id.tvStatusRefreshStatus)
+        rowsStatusBattery = findViewById(R.id.rowsStatusBattery)
+        rowsStatusClimate = findViewById(R.id.rowsStatusClimate)
+        rowsStatusSecurity = findViewById(R.id.rowsStatusSecurity)
+        rowsStatusDriving = findViewById(R.id.rowsStatusDriving)
+        bottomNav = findViewById(R.id.bottomNav)
 
         tvBtDevice = findViewById(R.id.tvBtDevice)
         btnSelectBt = findViewById(R.id.btnSelectBt)
@@ -292,8 +352,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun setupBottomNav() {
-        val nav = findViewById<BottomNavigationView>(R.id.bottomNav)
-        nav.setOnItemSelectedListener { item ->
+        bottomNav.setOnItemSelectedListener { item ->
             when (item.itemId) {
                 R.id.navHome -> showTab(TAB_HOME)
                 R.id.navSettings -> showTab(TAB_SETTINGS)
@@ -301,16 +360,109 @@ class MainActivity : AppCompatActivity() {
             }
             true
         }
-        nav.selectedItemId = R.id.navHome
+        // 같은 탭을 다시 눌러도 「차량 상태」 화면에서 홈으로 돌아온다.
+        bottomNav.setOnItemReselectedListener { item ->
+            when (item.itemId) {
+                R.id.navHome -> showTab(TAB_HOME)
+                R.id.navSettings -> loadSettingsToUi()
+                R.id.navRecords -> renderRecords()
+            }
+        }
+        bottomNav.selectedItemId = R.id.navHome
         showTab(TAB_HOME)
     }
 
     private fun showTab(tab: Int) {
+        vehicleStatusScroll.visibility = View.GONE
+        statusBackCallback.isEnabled = false
         homeScroll.visibility = if (tab == TAB_HOME) View.VISIBLE else View.GONE
         settingsScroll.visibility = if (tab == TAB_SETTINGS) View.VISIBLE else View.GONE
         recordsScroll.visibility = if (tab == TAB_RECORDS) View.VISIBLE else View.GONE
         if (tab == TAB_RECORDS) renderRecords()
         if (tab == TAB_SETTINGS) loadSettingsToUi()
+    }
+
+    // ---------------------------------------------------------------------
+    // ② 차량 상태 전체
+    // ---------------------------------------------------------------------
+
+    private fun setupVehicleStatus() {
+        btnVehicleDetail.setOnClickListener { showVehicleStatus() }
+        btnStatusBack.setOnClickListener {
+            bottomNav.selectedItemId = R.id.navHome
+            showTab(TAB_HOME)
+        }
+        btnStatusRefresh.setOnClickListener { refreshVehicleStatus() }
+    }
+
+    private fun showVehicleStatus() {
+        homeScroll.visibility = View.GONE
+        settingsScroll.visibility = View.GONE
+        recordsScroll.visibility = View.GONE
+        vehicleStatusScroll.visibility = View.VISIBLE
+        statusBackCallback.isEnabled = true
+        tvStatusRefreshStatus.text = ""
+        renderVehicleStatus(currentVehicleData ?: fileStore.loadCachedVehicleData())
+    }
+
+    private fun renderVehicleStatus(data: TeslaVehicleData?) {
+        val sections = TeslaStatusScreenFormatter.buildSections(data)
+        val containers = listOf(rowsStatusBattery, rowsStatusClimate, rowsStatusSecurity, rowsStatusDriving)
+        val highlightColor = ContextCompat.getColor(this, R.color.success)
+        val normalColor = ContextCompat.getColor(this, R.color.text_primary)
+        sections.zip(containers).forEach { (section, container) ->
+            container.removeAllViews()
+            for (row in section.rows) {
+                val rowView = layoutInflater.inflate(R.layout.item_vehicle_status, container, false)
+                rowView.findViewById<TextView>(R.id.tvRowLabel).text = row.label
+                val valueView = rowView.findViewById<TextView>(R.id.tvRowValue)
+                valueView.text = row.value
+                valueView.setTextColor(if (row.highlight) highlightColor else normalColor)
+                container.addView(rowView)
+            }
+        }
+    }
+
+    private fun refreshVehicleStatus() {
+        if (refreshingStatus) return
+        if (!prefs.teslaEnabled || !repository.hasStoredCredentials()) {
+            setStatusRefreshStatus(getString(R.string.toast_climate_need_config), R.color.error)
+            return
+        }
+        refreshingStatus = true
+        btnStatusRefresh.isEnabled = false
+        setStatusRefreshStatus(getString(R.string.status_refreshing), R.color.text_secondary)
+        executor.execute {
+            val result = repository.fetchVehicleData(wakeIfAsleep = true) { message ->
+                runOnUi { setStatusRefreshStatus(message, R.color.primary) }
+            }
+            runOnUi {
+                refreshingStatus = false
+                btnStatusRefresh.isEnabled = true
+                when (result) {
+                    is TeslaFetchResult.Online -> {
+                        online = true
+                        renderStatusBadge()
+                        renderVehicle(result.data)
+                        val time = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
+                        setStatusRefreshStatus(getString(R.string.status_refresh_done_at, time), R.color.success)
+                    }
+                    is TeslaFetchResult.Asleep -> {
+                        online = false
+                        renderStatusBadge()
+                        result.cached?.let { renderVehicle(it) }
+                        setStatusRefreshStatus(getString(R.string.status_refresh_asleep), R.color.text_secondary)
+                    }
+                    is TeslaFetchResult.Error ->
+                        setStatusRefreshStatus(result.message, R.color.error)
+                }
+            }
+        }
+    }
+
+    private fun setStatusRefreshStatus(text: String, colorRes: Int) {
+        tvStatusRefreshStatus.text = text
+        tvStatusRefreshStatus.setTextColor(ContextCompat.getColor(this, colorRes))
     }
 
     // ---------------------------------------------------------------------
@@ -322,7 +474,11 @@ class MainActivity : AppCompatActivity() {
             if (suppressSwitchCallback) return@setOnCheckedChangeListener
             if (isChecked) onUserTurnAlertOn() else onUserTurnAlertOff()
         }
-        btnClimate.setOnClickListener { sendClimateOn() }
+        btnClimate.setOnClickListener { runRemoteCommand(TeslaCommand.CLIMATE_ON) }
+        btnTrunkOpen.setOnClickListener { runRemoteCommand(TeslaCommand.TRUNK_OPEN) }
+        btnTrunkClose.setOnClickListener { runRemoteCommand(TeslaCommand.TRUNK_CLOSE) }
+        btnFrunkOpen.setOnClickListener { runRemoteCommand(TeslaCommand.FRUNK_OPEN) }
+        btnDoorUnlock.setOnClickListener { runRemoteCommand(TeslaCommand.DOOR_UNLOCK) }
         btnBriefing.setOnClickListener { runManualBriefing() }
         btnShareParking.setOnClickListener { shareParking() }
         btnOpenMap.setOnClickListener { openParkingMap() }
@@ -455,27 +611,27 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderVehicle(data: TeslaVehicleData?) {
-        tvOutsideTemp.text = data?.outsideTempC?.let { getString(R.string.home_value_temp_format, it) }
-            ?: getString(R.string.home_value_placeholder)
+        currentVehicleData = data
         tvBatteryPercent.text = data?.batteryPercent?.let { getString(R.string.home_value_battery_format, it) }
             ?: getString(R.string.home_value_placeholder)
         val rangeKm = data?.batteryRangeKm ?: data?.estRangeKm
         tvRangeKm.text = rangeKm?.let { getString(R.string.home_value_range_format, it.toInt().coerceAtLeast(0)) }
             ?: getString(R.string.home_value_placeholder)
         batteryBar.progress = data?.batteryPercent ?: 0
-        val tires = data?.tirePressuresPsi?.values.orEmpty()
-        tvTires.text = if (tires.size == 4) {
-            getString(
-                R.string.home_tires_format,
-                TireFormatter.compact(tires[0].second),
-                TireFormatter.compact(tires[1].second),
-                TireFormatter.compact(tires[2].second),
-                TireFormatter.compact(tires[3].second)
-            )
+        val limitBadge = TeslaStatusFormatter.homeChargeLimitBadge(data?.chargeLimitSoc)
+        if (limitBadge != null) {
+            tvChargeLimitBadge.text = limitBadge
+            tvChargeLimitBadge.visibility = View.VISIBLE
         } else {
-            getString(R.string.home_tires_empty)
+            tvChargeLimitBadge.visibility = View.GONE
         }
+        tvBadgeLock.text = TeslaStatusFormatter.homeLockBadge(data?.locked)
+        tvBadgeSentry.text = TeslaStatusFormatter.homeSentryBadge(data?.sentryMode)
+        tvBadgeInside.text = TeslaStatusFormatter.homeInsideBadge(data?.insideTempC)
+        tvBadgeOutside.text = TeslaStatusFormatter.homeOutsideBadge(data?.outsideTempC)
+        tvChargeTires.text = TeslaStatusFormatter.homeChargeTiresLine(data)
         tvVehicleName.text = vehicleDisplayName()
+        renderVehicleStatus(data)
     }
 
     private fun vehicleDisplayName(): String {
@@ -535,26 +691,46 @@ class MainActivity : AppCompatActivity() {
         ParkingShareLauncher.share(this, share)
     }
 
-    private fun sendClimateOn() {
+    private fun runRemoteCommand(command: TeslaCommand) {
         if (!prefs.teslaEnabled || !repository.hasStoredCredentials()) {
-            Toast.makeText(this, R.string.toast_climate_need_config, Toast.LENGTH_LONG).show()
+            setCommandStatus(getString(R.string.toast_climate_need_config), R.color.error)
             return
         }
-        Toast.makeText(this, R.string.toast_climate_sent, Toast.LENGTH_SHORT).show()
+        if (commandBusy) {
+            Toast.makeText(this, R.string.toast_command_busy, Toast.LENGTH_SHORT).show()
+            return
+        }
+        commandBusy = true
+        setCommandStatus(getString(R.string.command_preparing), R.color.primary)
         executor.execute {
-            val result = repository.sendCommand(TeslaCommand.CLIMATE_ON, null)
-            runOnUi {
-                when (result) {
-                    is TeslaCommandResult.Success -> Toast.makeText(this, R.string.toast_climate_sent, Toast.LENGTH_SHORT).show()
-                    TeslaCommandResult.SignedCommandRequired -> showSignedCommandDialog()
-                    is TeslaCommandResult.Error -> Toast.makeText(
-                        this,
-                        getString(R.string.toast_command_failed_format, result.message),
-                        Toast.LENGTH_LONG
-                    ).show()
+            val result = repository.sendCommand(command, null) { message ->
+                runOnUi {
+                    setCommandStatus(
+                        message,
+                        if (message == TeslaRemoteCommandExecutor.DONE_PROGRESS) R.color.success else R.color.primary
+                    )
                 }
             }
+            runOnUi {
+                commandBusy = false
+                when (result) {
+                    is TeslaCommandResult.Success ->
+                        setCommandStatus(TeslaRemoteCommandExecutor.DONE_PROGRESS, R.color.success)
+                    is TeslaCommandResult.AlreadyInState -> setCommandStatus(result.message, R.color.success)
+                    TeslaCommandResult.SignedCommandRequired -> {
+                        setCommandStatus(getString(R.string.tesla_signed_command_short), R.color.error)
+                        showSignedCommandDialog()
+                    }
+                    is TeslaCommandResult.Error -> setCommandStatus(result.message, R.color.error)
+                }
+                refreshVehicleOnline()
+            }
         }
+    }
+
+    private fun setCommandStatus(text: String, colorRes: Int) {
+        tvCommandStatus.text = text
+        tvCommandStatus.setTextColor(ContextCompat.getColor(this, colorRes))
     }
 
     private fun showSignedCommandDialog() {
@@ -771,6 +947,17 @@ class MainActivity : AppCompatActivity() {
         val btnSave = view.findViewById<MaterialButton>(R.id.btnApiSave)
         val btnClose = view.findViewById<ImageButton>(R.id.btnApiClose)
 
+        val secureStore = TeslaSecureStore(this)
+        var config = TeslaApiConfig(
+            regionKey = prefs.teslaRegionKey,
+            clientId = prefs.teslaClientId,
+            vinInput = prefs.teslaVehicleInput,
+            proxyUrl = prefs.teslaCommandProxyUrl,
+            hasClientSecret = secureStore.hasSecret(TeslaSecureStore.KEY_CLIENT_SECRET),
+            hasRefreshToken = secureStore.hasSecret(TeslaSecureStore.KEY_REFRESH_TOKEN),
+            connectionVerified = prefs.teslaConnectionVerified
+        )
+
         val regions = TeslaRegion.entries
         val regionLabels = listOf(
             getString(R.string.api_region_na),
@@ -780,41 +967,56 @@ class MainActivity : AppCompatActivity() {
         spinnerRegion.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, regionLabels).apply {
             setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
         }
-        spinnerRegion.setSelection(TeslaRegion.fromKey(prefs.teslaRegionKey).ordinal.coerceIn(0, regions.size - 1))
+        spinnerRegion.setSelection(TeslaRegion.fromKey(config.regionKey).ordinal.coerceIn(0, regions.size - 1))
 
-        etClientId.setText(prefs.teslaClientId)
-        etVin.setText(prefs.teslaVehicleInput)
-        etProxy.setText(prefs.teslaCommandProxyUrl)
-        val secureStore = TeslaSecureStore(this)
+        // 저장된 값은 그대로 채운다. 비밀값은 저장 여부만 안내하고 실제 값은 비운 채로 둔다.
+        etClientId.setText(config.clientId)
+        etVin.setText(config.vinInput)
+        etProxy.setText(config.proxyUrl)
+        listOf(tilClientId, tilClientSecret, tilRefreshToken, tilProxy).forEach { it.error = null }
+        tvMessage.text = ""
 
-        fun updateSecretHints() {
-            tilClientSecret.helperText = if (secureStore.hasSecret(TeslaSecureStore.KEY_CLIENT_SECRET)) {
-                getString(R.string.api_secret_saved_hint)
-            } else null
-            tilRefreshToken.helperText = if (secureStore.hasSecret(TeslaSecureStore.KEY_REFRESH_TOKEN)) {
-                getString(R.string.api_secret_saved_hint)
-            } else null
+        fun applySecretPlaceholders() {
+            val placeholder = getString(R.string.api_secret_saved_placeholder)
+            tilClientSecret.placeholderText = if (config.hasClientSecret) placeholder else null
+            tilClientSecret.helperText = if (config.hasClientSecret) getString(R.string.api_secret_saved_hint) else null
+            tilRefreshToken.placeholderText = if (config.hasRefreshToken) placeholder else null
+            tilRefreshToken.helperText = if (config.hasRefreshToken) getString(R.string.api_secret_saved_hint) else null
         }
 
-        fun setBadge(state: Int) {
-            when (state) {
-                STATUS_CONNECTED -> {
-                    tvApiStatus.setText(R.string.api_status_connected)
-                    tvApiStatus.setTextColor(ContextCompat.getColor(this, R.color.success))
+        fun applyStatus(status: ApiStatus) {
+            val textRes: Int
+            val bgRes: Int
+            val colorRes: Int
+            when (status) {
+                ApiStatus.CONNECTED -> {
+                    textRes = R.string.api_status_connected_auto
+                    bgRes = R.drawable.bg_pill_success
+                    colorRes = R.color.pill_success_text
                 }
-                STATUS_ERROR -> {
-                    tvApiStatus.setText(R.string.api_status_error)
-                    tvApiStatus.setTextColor(ContextCompat.getColor(this, R.color.error))
+                ApiStatus.STORED -> {
+                    textRes = R.string.api_status_stored
+                    bgRes = R.drawable.bg_pill_primary
+                    colorRes = R.color.pill_primary_text
                 }
-                else -> {
-                    tvApiStatus.setText(R.string.api_status_unset)
-                    tvApiStatus.setTextColor(ContextCompat.getColor(this, R.color.text_secondary))
+                ApiStatus.ERROR -> {
+                    textRes = R.string.api_status_error
+                    bgRes = R.drawable.bg_pill_error
+                    colorRes = R.color.pill_error_text
+                }
+                ApiStatus.UNSET -> {
+                    textRes = R.string.api_status_unset
+                    bgRes = R.drawable.bg_pill_neutral
+                    colorRes = R.color.pill_neutral_text
                 }
             }
+            tvApiStatus.setText(textRes)
+            tvApiStatus.setBackgroundResource(bgRes)
+            tvApiStatus.setTextColor(ContextCompat.getColor(this, colorRes))
         }
 
-        setBadge(if (prefs.teslaEnabled && repository.hasStoredCredentials()) STATUS_CONNECTED else STATUS_UNSET)
-        updateSecretHints()
+        applySecretPlaceholders()
+        applyStatus(config.status)
 
         val dialog = AlertDialog.Builder(this)
             .setView(view)
@@ -824,32 +1026,33 @@ class MainActivity : AppCompatActivity() {
         btnClose.setOnClickListener { dialog.dismiss() }
 
         btnSave.setOnClickListener {
-            val result = SettingsValidator.validateApiConfig(
-                SettingsValidator.ApiConfigInput(
-                    clientId = etClientId.text?.toString(),
-                    clientSecretInput = etClientSecret.text?.toString(),
-                    hasStoredClientSecret = secureStore.hasSecret(TeslaSecureStore.KEY_CLIENT_SECRET),
-                    refreshTokenInput = etRefreshToken.text?.toString(),
-                    hasStoredRefreshToken = secureStore.hasSecret(TeslaSecureStore.KEY_REFRESH_TOKEN),
-                    proxyUrl = etProxy.text?.toString()
-                )
+            val draft = TeslaApiDraft(
+                regionKey = (regions.getOrNull(spinnerRegion.selectedItemPosition) ?: TeslaRegion.NORTH_AMERICA).key,
+                clientId = etClientId.text?.toString(),
+                clientSecretInput = etClientSecret.text?.toString(),
+                refreshTokenInput = etRefreshToken.text?.toString(),
+                vinInput = etVin.text?.toString(),
+                proxyUrl = etProxy.text?.toString()
             )
-            val errs = result.apiErrors
+            val save = config.save(draft)
+            val errs = save.errors
             tilClientId.error = if (SettingsValidator.ApiField.CLIENT_ID in errs) getString(R.string.api_error_client_id) else null
             tilClientSecret.error = if (SettingsValidator.ApiField.CLIENT_SECRET in errs) getString(R.string.api_error_client_secret) else null
             tilRefreshToken.error = if (SettingsValidator.ApiField.REFRESH_TOKEN in errs) getString(R.string.api_error_refresh_token) else null
             tilProxy.error = if (SettingsValidator.ApiField.PROXY_URL in errs) getString(R.string.api_error_proxy) else null
-            val values = result.values
-            if (!result.isValid || values == null) return@setOnClickListener
+            if (!save.isValid) return@setOnClickListener
 
+            // 입력한 새 비밀값이 있을 때만 덮어쓴다(비어 있으면 저장된 값 유지).
             var storeOk = true
-            if (values.clientSecretInput.isNotEmpty()) {
-                storeOk = secureStore.putSecret(TeslaSecureStore.KEY_CLIENT_SECRET, values.clientSecretInput) && storeOk
-                if (storeOk) etClientSecret.setText("")
+            save.clientSecretToStore?.let { secret ->
+                if (secureStore.putSecret(TeslaSecureStore.KEY_CLIENT_SECRET, secret)) {
+                    etClientSecret.setText("")
+                } else {
+                    storeOk = false
+                }
             }
-            if (values.refreshTokenInput.isNotEmpty()) {
-                val saved = secureStore.putSecret(TeslaSecureStore.KEY_REFRESH_TOKEN, values.refreshTokenInput)
-                if (saved) {
+            save.refreshTokenToStore?.let { token ->
+                if (secureStore.putSecret(TeslaSecureStore.KEY_REFRESH_TOKEN, token)) {
                     etRefreshToken.setText("")
                     repository.onRefreshTokenChanged()
                 } else {
@@ -860,22 +1063,25 @@ class MainActivity : AppCompatActivity() {
                 Toast.makeText(this, R.string.api_store_failed_toast, Toast.LENGTH_LONG).show()
                 return@setOnClickListener
             }
-            prefs.teslaClientId = values.clientId
-            prefs.teslaRegionKey = (regions.getOrNull(spinnerRegion.selectedItemPosition) ?: TeslaRegion.NORTH_AMERICA).key
-            prefs.applyTeslaVehicleInput(etVin.text?.toString().orEmpty())
-            prefs.teslaCommandProxyUrl = values.proxyUrl
+
+            config = save.config
+            prefs.teslaClientId = config.clientId
+            prefs.teslaRegionKey = config.regionKey
+            prefs.applyTeslaVehicleInput(config.vinInput)
+            prefs.teslaCommandProxyUrl = config.proxyUrl
             prefs.teslaEnabled = true
-            updateSecretHints()
-            setBadge(STATUS_CONNECTED)
+            prefs.teslaConnectionVerified = config.connectionVerified
+            applySecretPlaceholders()
+            applyStatus(config.status)
             tvMessage.text = ""
             Toast.makeText(this, R.string.api_saved_toast, Toast.LENGTH_SHORT).show()
             refreshVehicleOnline()
         }
 
         btnTest.setOnClickListener {
-            if (!repository.hasStoredCredentials()) {
+            if (!config.hasStoredCredentials) {
                 tvMessage.setText(R.string.api_need_save_first)
-                setBadge(STATUS_UNSET)
+                applyStatus(ApiStatus.UNSET)
                 return@setOnClickListener
             }
             tvMessage.setText(R.string.api_testing)
@@ -885,12 +1091,16 @@ class MainActivity : AppCompatActivity() {
                 runOnUi {
                     btnTest.isEnabled = true
                     if (check.success) {
-                        setBadge(STATUS_CONNECTED)
+                        config = config.withConnectionVerified(true)
+                        prefs.teslaConnectionVerified = true
+                        applyStatus(ApiStatus.CONNECTED)
                         tvMessage.setTextColor(ContextCompat.getColor(this, R.color.success))
                         tvMessage.text = getString(R.string.api_test_ok_format, check.message)
                         check.data?.let { renderVehicle(it) }
                     } else {
-                        setBadge(STATUS_ERROR)
+                        config = config.withConnectionVerified(false)
+                        prefs.teslaConnectionVerified = false
+                        applyStatus(ApiStatus.ERROR)
                         tvMessage.setTextColor(ContextCompat.getColor(this, R.color.error))
                         tvMessage.text = getString(R.string.api_test_fail_format, check.message.removePrefix("연결 실패: "))
                     }
@@ -1024,17 +1234,6 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_HOME = 0
         private const val TAB_SETTINGS = 1
         private const val TAB_RECORDS = 2
-        private const val STATUS_UNSET = 0
-        private const val STATUS_CONNECTED = 1
-        private const val STATUS_ERROR = 2
         private const val MAX_RECORD_ROWS = 50
-    }
-}
-
-/** 타이어 공기압 표시(42 / 41.5). */
-object TireFormatter {
-    fun compact(psi: Double): String {
-        val rounded = Math.round(psi * 10.0) / 10.0
-        return if (rounded == Math.floor(rounded)) rounded.toInt().toString() else rounded.toString()
     }
 }

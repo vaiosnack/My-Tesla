@@ -9,6 +9,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.example.teslacam.R
 import com.example.teslacam.briefing.BriefingEngine
@@ -23,27 +24,35 @@ import com.example.teslacam.tesla.TeslaCommandResult
 import com.example.teslacam.tesla.TeslaFetchResult
 import com.example.teslacam.tesla.TeslaFileStore
 import com.example.teslacam.tesla.TeslaNotifier
+import com.example.teslacam.tesla.TeslaRemoteCommandExecutor
 import com.example.teslacam.tesla.TeslaRepository
+import com.example.teslacam.tesla.TeslaStatusFormatter
 import com.example.teslacam.tesla.TeslaVehicleData
 import com.example.teslacam.util.PermissionHelper
 import com.google.android.material.button.MaterialButton
-import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 
 /**
  * 운전 간편 화면(다크 테마).
- * 상단: 배터리 %, 주행가능거리, `타이어 ○○ / ○○ / ○○ / ○○ psi · ○°C`.
- * 2×2 대형 버튼: 알림 중지/시작 · 공조 예열 · 브리핑 · 주차 공유.
+ * 상단: 배터리 %, 주행가능거리, `실내 · 외부 · 잠금 · 센트리`, `타이어 ○○/○○/○○/○○ psi · 한도`.
+ * 2×3 대형 버튼: 알림 중지/시작 · 공조 예열 · 트렁크 열기 · 트렁크 닫기 · 프렁크 열기 · 도어 잠금해제.
+ * 하단 행: 브리핑 · 주차 공유.
  */
 class SimpleDriveActivity : AppCompatActivity() {
 
     private lateinit var prefs: AppPreferences
     private lateinit var tvBattery: TextView
     private lateinit var tvRange: TextView
+    private lateinit var tvStatus: TextView
     private lateinit var tvTires: TextView
+    private lateinit var tvCommandStatus: TextView
     private lateinit var btnAlert: MaterialButton
     private lateinit var btnClimate: MaterialButton
+    private lateinit var btnTrunkOpen: MaterialButton
+    private lateinit var btnTrunkClose: MaterialButton
+    private lateinit var btnFrunkOpen: MaterialButton
+    private lateinit var btnDoorUnlock: MaterialButton
     private lateinit var btnBriefing: MaterialButton
     private lateinit var btnShare: MaterialButton
 
@@ -51,6 +60,7 @@ class SimpleDriveActivity : AppCompatActivity() {
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
     private var ttsHelper: TtsHelper? = null
     private var lastData: TeslaVehicleData? = null
+    private var commandBusy = false
 
     private val permissionLauncher = registerForActivityResult(
         ActivityResultContracts.RequestMultiplePermissions()
@@ -78,14 +88,24 @@ class SimpleDriveActivity : AppCompatActivity() {
         prefs = AppPreferences(this)
         tvBattery = findViewById(R.id.tvSimpleBattery)
         tvRange = findViewById(R.id.tvSimpleRange)
+        tvStatus = findViewById(R.id.tvSimpleStatus)
         tvTires = findViewById(R.id.tvSimpleTires)
+        tvCommandStatus = findViewById(R.id.tvSimpleCommandStatus)
         btnAlert = findViewById(R.id.btnSimpleAlert)
         btnClimate = findViewById(R.id.btnSimpleClimate)
+        btnTrunkOpen = findViewById(R.id.btnSimpleTrunkOpen)
+        btnTrunkClose = findViewById(R.id.btnSimpleTrunkClose)
+        btnFrunkOpen = findViewById(R.id.btnSimpleFrunkOpen)
+        btnDoorUnlock = findViewById(R.id.btnSimpleDoorUnlock)
         btnBriefing = findViewById(R.id.btnSimpleBriefing)
         btnShare = findViewById(R.id.btnSimpleShare)
 
         btnAlert.setOnClickListener { onToggleAlert() }
-        btnClimate.setOnClickListener { sendClimateOn() }
+        btnClimate.setOnClickListener { runRemoteCommand(TeslaCommand.CLIMATE_ON) }
+        btnTrunkOpen.setOnClickListener { runRemoteCommand(TeslaCommand.TRUNK_OPEN) }
+        btnTrunkClose.setOnClickListener { runRemoteCommand(TeslaCommand.TRUNK_CLOSE) }
+        btnFrunkOpen.setOnClickListener { runRemoteCommand(TeslaCommand.FRUNK_OPEN) }
+        btnDoorUnlock.setOnClickListener { runRemoteCommand(TeslaCommand.DOOR_UNLOCK) }
         btnBriefing.setOnClickListener { runBriefing() }
         btnShare.setOnClickListener { shareParking() }
     }
@@ -117,6 +137,7 @@ class SimpleDriveActivity : AppCompatActivity() {
         if (!prefs.teslaEnabled || !TeslaRepository.getInstance(this).hasStoredCredentials()) return
         executor.execute {
             val result = try {
+                // 백그라운드 갱신은 절전 차량을 깨우지 않는다.
                 TeslaRepository.getInstance(applicationContext).fetchVehicleData(wakeIfAsleep = false)
             } catch (e: Exception) {
                 null
@@ -134,30 +155,72 @@ class SimpleDriveActivity : AppCompatActivity() {
     }
 
     private fun renderVehicle(data: TeslaVehicleData?) {
+        lastData = data
         tvBattery.text = data?.batteryPercent?.let { getString(R.string.simple_battery_format, it) }
             ?: getString(R.string.simple_placeholder)
         val rangeKm = data?.batteryRangeKm ?: data?.estRangeKm
         tvRange.text = rangeKm?.let { getString(R.string.simple_range_format, it.toInt().coerceAtLeast(0)) }
             ?: getString(R.string.simple_placeholder)
-        val tires = data?.tirePressuresPsi?.values.orEmpty()
-        val temp = data?.outsideTempC?.let { String.format(Locale.US, "%.1f°C", it) } ?: "-"
-        tvTires.text = if (tires.size == 4) {
-            getString(
-                R.string.simple_tires_temp_format,
-                TireFormatter.compact(tires[0].second),
-                TireFormatter.compact(tires[1].second),
-                TireFormatter.compact(tires[2].second),
-                TireFormatter.compact(tires[3].second),
-                temp
-            )
-        } else {
-            getString(R.string.simple_tires_temp_format, "-", "-", "-", "-", temp)
-        }
+        tvStatus.text = TeslaStatusFormatter.simpleStatusLine(data)
+        tvTires.text = TeslaStatusFormatter.simpleTiresLine(data)
     }
 
     private fun renderAlertButton() {
         val on = prefs.alertsEnabled
         btnAlert.setText(if (on) R.string.simple_btn_alert_stop else R.string.simple_btn_alert_start)
+    }
+
+    private fun runRemoteCommand(command: TeslaCommand) {
+        val repository = TeslaRepository.getInstance(this)
+        if (!prefs.teslaEnabled || !repository.hasStoredCredentials()) {
+            setCommandStatus(getString(R.string.simple_need_config), R.color.simple_status_error)
+            return
+        }
+        if (commandBusy) {
+            Toast.makeText(this, R.string.toast_command_busy, Toast.LENGTH_SHORT).show()
+            return
+        }
+        commandBusy = true
+        setCommandStatus(getString(R.string.command_preparing), R.color.simple_accent)
+        executor.execute {
+            val result = repository.sendCommand(command, null) { message ->
+                runOnUi {
+                    setCommandStatus(
+                        message,
+                        if (message == TeslaRemoteCommandExecutor.DONE_PROGRESS) R.color.simple_status_ok else R.color.simple_accent
+                    )
+                }
+            }
+            runOnUi {
+                commandBusy = false
+                when (result) {
+                    is TeslaCommandResult.Success ->
+                        setCommandStatus(TeslaRemoteCommandExecutor.DONE_PROGRESS, R.color.simple_status_ok)
+                    is TeslaCommandResult.AlreadyInState ->
+                        setCommandStatus(result.message, R.color.simple_status_ok)
+                    TeslaCommandResult.SignedCommandRequired -> {
+                        setCommandStatus(getString(R.string.tesla_signed_command_short), R.color.simple_status_error)
+                        showSignedCommandDialog()
+                    }
+                    is TeslaCommandResult.Error ->
+                        setCommandStatus(result.message, R.color.simple_status_error)
+                }
+                refreshOnline()
+            }
+        }
+    }
+
+    private fun setCommandStatus(text: String, colorRes: Int) {
+        tvCommandStatus.text = text
+        tvCommandStatus.setTextColor(ContextCompat.getColor(this, colorRes))
+    }
+
+    private fun showSignedCommandDialog() {
+        AlertDialog.Builder(this)
+            .setTitle(R.string.dialog_signed_command_title)
+            .setMessage(R.string.tesla_signed_command_message)
+            .setPositiveButton(R.string.action_ok, null)
+            .show()
     }
 
     private fun onToggleAlert() {
@@ -191,32 +254,6 @@ class SimpleDriveActivity : AppCompatActivity() {
             Toast.makeText(this, R.string.toast_service_start_failed, Toast.LENGTH_SHORT).show()
         }
         renderAlertButton()
-    }
-
-    private fun sendClimateOn() {
-        if (!prefs.teslaEnabled || !TeslaRepository.getInstance(this).hasStoredCredentials()) {
-            Toast.makeText(this, R.string.toast_climate_need_config, Toast.LENGTH_LONG).show()
-            return
-        }
-        Toast.makeText(this, R.string.toast_climate_sent, Toast.LENGTH_SHORT).show()
-        executor.execute {
-            val result = TeslaRepository.getInstance(applicationContext).sendCommand(TeslaCommand.CLIMATE_ON, null)
-            runOnUi {
-                when (result) {
-                    is TeslaCommandResult.Success -> Toast.makeText(this, R.string.toast_climate_sent, Toast.LENGTH_SHORT).show()
-                    TeslaCommandResult.SignedCommandRequired -> AlertDialog.Builder(this)
-                        .setTitle(R.string.dialog_signed_command_title)
-                        .setMessage(R.string.tesla_signed_command_message)
-                        .setPositiveButton(R.string.action_ok, null)
-                        .show()
-                    is TeslaCommandResult.Error -> Toast.makeText(
-                        this,
-                        getString(R.string.toast_command_failed_format, result.message),
-                        Toast.LENGTH_LONG
-                    ).show()
-                }
-            }
-        }
     }
 
     private fun runBriefing() {

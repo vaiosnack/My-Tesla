@@ -18,11 +18,25 @@ enum class TeslaRegion(val key: String, val label: String, val apiBaseUrl: Strin
     }
 }
 
-/** 원터치 공조 예열에서 보내는 차량 명령. */
-enum class TeslaCommand(val apiName: String) {
+/**
+ * 차량 제어 명령.
+ *
+ * - [fixedBody]: `set_temps`처럼 동적으로 만드는 본문이 아니면 그대로 보내는 JSON 본문.
+ * - [requiresProxy]: 서명된 차량 명령 프로토콜(Vehicle Command Protocol)이 필요한 명령.
+ *   `actuate_trunk`·`door_unlock`은 프록시 URL(tesla-http-proxy 등)이 없으면 보낼 수 없다.
+ */
+enum class TeslaCommand(
+    val apiName: String,
+    val fixedBody: String? = "{}",
+    val requiresProxy: Boolean = false
+) {
     CLIMATE_ON("auto_conditioning_start"),
     CLIMATE_OFF("auto_conditioning_stop"),
-    SET_TEMPS("set_temps")
+    SET_TEMPS("set_temps", fixedBody = null),
+    TRUNK_OPEN("actuate_trunk", fixedBody = "{\"which_trunk\":\"rear\"}", requiresProxy = true),
+    TRUNK_CLOSE("actuate_trunk", fixedBody = "{\"which_trunk\":\"rear\"}", requiresProxy = true),
+    FRUNK_OPEN("actuate_trunk", fixedBody = "{\"which_trunk\":\"front\"}", requiresProxy = true),
+    DOOR_UNLOCK("door_unlock", fixedBody = "{}", requiresProxy = true)
 }
 
 /** `/api/1/vehicles` 응답의 차량 요약. */
@@ -94,7 +108,23 @@ data class TeslaVehicleData(
     val driveLatitude: Double? = null,
     val driveLongitude: Double? = null,
     val shiftState: String? = null,
-    val speedMph: Double? = null
+    val speedMph: Double? = null,
+    // v1.1.0 전체 상태 화면 — 배터리 · 충전
+    val minutesToFullCharge: Int? = null,
+    val chargerPowerKw: Double? = null,
+    val chargerActualCurrentA: Double? = null,
+    val chargerVoltageV: Double? = null,
+    val batteryHeaterOn: Boolean? = null,
+    val chargePortLatch: String? = null,
+    // v1.1.0 전체 상태 화면 — 온도 · 공조
+    val driverTempSettingC: Double? = null,
+    val seatHeaterLeft: Int? = null,
+    val seatHeaterRight: Int? = null,
+    val steeringWheelHeater: Boolean? = null,
+    // v1.1.0 전체 상태 화면 — 열림 · 보안
+    val valetMode: Boolean? = null,
+    // v1.1.0 전체 상태 화면 — 주행(mph → km/h 변환값)
+    val speedKmh: Double? = null
 ) {
     fun hasAnyValue(): Boolean =
         batteryPercent != null || batteryRangeKm != null || estRangeKm != null ||

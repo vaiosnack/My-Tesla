@@ -27,13 +27,6 @@ data class TeslaConnectionCheck(
     val message: String
 )
 
-/** 원터치 공조 명령 결과. */
-sealed class TeslaCommandResult {
-    data class Success(val reason: String? = null) : TeslaCommandResult()
-    object SignedCommandRequired : TeslaCommandResult()
-    data class Error(val message: String) : TeslaCommandResult()
-}
-
 /**
  * v1.3.0 테슬라 선택 기능의 Android 쪽 창구(싱글턴).
  *
@@ -159,11 +152,16 @@ class TeslaRepository private constructor(context: Context) {
     }
 
     /**
-     * 출발/주차 확인용 차량 상태 조회.
+     * 차량 상태 조회.
      *
-     * @param wakeIfAsleep true면 절전 상태 차량을 wake_up 후 최대 ~10초 기다려 조회한다(기본 OFF 권장).
+     * @param wakeIfAsleep true면 절전 상태 차량을 wake_up 후 최대 ~28초 기다려 조회한다.
+     *   사용자가 직접 누른 수동 새로고침에서만 true를 쓴다(백그라운드 폴링은 항상 false — 절전 차량을 깨우지 않음).
+     * @param onProgress 진행 문구 콜백(예: `차량 깨우는 중…`).
      */
-    fun fetchVehicleData(wakeIfAsleep: Boolean): TeslaFetchResult {
+    fun fetchVehicleData(
+        wakeIfAsleep: Boolean,
+        onProgress: ((String) -> Unit)? = null
+    ): TeslaFetchResult {
         return try {
             withAuthRetry { access ->
                 val base = currentBaseUrl()
@@ -173,10 +171,20 @@ class TeslaRepository private constructor(context: Context) {
                 rememberVehicle(vehicle)
 
                 if (vehicle.state.equals(STATE_ONLINE, ignoreCase = true)) {
-                    val data = http.getVehicleData(base, access, vehicle.id)
+                    val data = try {
+                        http.getVehicleData(base, access, vehicle.id)
+                    } catch (e: TeslaApiException) {
+                        if (e.httpCode == 401) throw e
+                        if (wakeIfAsleep && (e.errorCode == "asleep" || e.httpCode == 408)) {
+                            onProgress?.invoke(PROGRESS_WAKING)
+                            return@withAuthRetry wakeAndFetch(base, access, vehicle)
+                        }
+                        throw e
+                    }
                     fileStore.saveCachedVehicleData(data)
                     TeslaFetchResult.Online(vehicle, data)
                 } else if (wakeIfAsleep) {
+                    onProgress?.invoke(PROGRESS_WAKING)
                     wakeAndFetch(base, access, vehicle)
                 } else {
                     TeslaFetchResult.Asleep(vehicle.state, fileStore.loadCachedVehicleData())
@@ -193,57 +201,68 @@ class TeslaRepository private constructor(context: Context) {
         }
     }
 
-    /** 원터치 공조 명령 전송. 프록시 URL이 설정돼 있으면 그 주소로 보낸다. */
-    fun sendCommand(command: TeslaCommand, targetTempC: Double? = null): TeslaCommandResult {
+    /**
+     * 차량 명령 전송. 프록시 URL이 설정돼 있으면 명령은 그 주소로 보낸다.
+     *
+     * 절전 차량이면 먼저 wake_up 후 온라인이 될 때까지 기다리고(폴링), 명령이 408을 돌려주면
+     * 짧은 백오프 후 한 번 재시도한다. 진행 문구는 [onProgress]로 전달한다.
+     */
+    fun sendCommand(
+        command: TeslaCommand,
+        targetTempC: Double? = null,
+        onProgress: (String) -> Unit = {}
+    ): TeslaCommandResult {
+        val proxyUrl = prefs.teslaCommandProxyUrl.trim().trimEnd('/')
         return try {
-            val proxyUrl = prefs.teslaCommandProxyUrl.trim().trimEnd('/')
-            if (proxyUrl.isNotEmpty() && !proxyUrl.startsWith("https://", ignoreCase = true)) {
-                return TeslaCommandResult.Error(
-                    "명령 프록시 URL은 https:// 주소여야 합니다(앱은 평문 HTTP를 허용하지 않습니다)."
-                )
-            }
-            val commandBase = if (proxyUrl.isNotEmpty()) proxyUrl else currentBaseUrl()
-            val bodyJson = when (command) {
-                TeslaCommand.CLIMATE_ON, TeslaCommand.CLIMATE_OFF -> "{}"
-                TeslaCommand.SET_TEMPS -> {
-                    val temp = (targetTempC ?: prefs.climateTargetTemp.toDouble())
-                        .coerceIn(
-                            AppPreferences.TESLA_CLIMATE_MIN_TEMP.toDouble(),
-                            AppPreferences.TESLA_CLIMATE_MAX_TEMP.toDouble()
-                        )
-                    val formatted = String.format(Locale.US, "%.1f", temp)
-                    "{\"driver_temp\":$formatted,\"passenger_temp\":$formatted}"
-                }
-            }
             withAuthRetry { access ->
-                val identifier = ensureVehicleIdentifier(access)
-                    ?: return@withAuthRetry TeslaCommandResult.Error(
-                        "차량 VIN/ID가 없습니다. 「차량 목록 불러오기」로 차량을 선택해 주세요."
-                    )
-                try {
-                    val outcome = http.sendCommand(commandBase, access, identifier, command, bodyJson)
-                    when {
-                        outcome.signedCommandRequired -> TeslaCommandResult.SignedCommandRequired
-                        outcome.success -> TeslaCommandResult.Success(outcome.reason)
-                        outcome.asleep -> TeslaCommandResult.Error(
-                            "차량이 절전 상태입니다. 공조 명령을 보내려면 차량이 깨어 있어야 합니다."
-                        )
-                        else -> TeslaCommandResult.Error(
-                            outcome.reason?.takeIf { it.isNotBlank() } ?: "차량이 명령을 거부했습니다."
-                        )
+                val base = currentBaseUrl()
+                val commandBase = if (proxyUrl.isNotEmpty()) proxyUrl else base
+                val gateway = object : TeslaRemoteGateway {
+                    override fun resolveVehicle(): TeslaVehicleSummary? {
+                        val vehicles = http.getVehicles(base, access)
+                        return resolveVehicle(vehicles)?.also { rememberVehicle(it) }
                     }
-                } catch (e: TeslaApiException) {
-                    if (e.httpCode == 408) {
-                        TeslaCommandResult.Error("차량이 절전 상태입니다. 잠시 후 다시 시도해 주세요.")
-                    } else {
-                        throw e
-                    }
+
+                    override fun wakeUp(vehicleId: Long): String =
+                        http.wakeUp(base, access, vehicleId)
+
+                    override fun vehicleData(vehicleId: Long): TeslaVehicleData =
+                        http.getVehicleData(base, access, vehicleId).also { fileStore.saveCachedVehicleData(it) }
+
+                    override fun sendCommand(
+                        identifier: String,
+                        command: TeslaCommand,
+                        bodyJson: String
+                    ): TeslaCommandOutcome =
+                        http.sendCommand(commandBase, access, identifier, command, bodyJson)
                 }
+                val executor = TeslaRemoteCommandExecutor(
+                    gateway = gateway,
+                    proxyUrl = proxyUrl,
+                    onProgress = onProgress,
+                    bodyFor = { c -> buildCommandBody(c, targetTempC) }
+                )
+                executor.execute(command)
             }
         } catch (e: TeslaApiException) {
             TeslaCommandResult.Error(e.message ?: "명령을 보내지 못했습니다.")
         } catch (e: Exception) {
             TeslaCommandResult.Error(e.message ?: "명령을 보내지 못했습니다.")
+        }
+    }
+
+    private fun buildCommandBody(command: TeslaCommand, targetTempC: Double?): String {
+        return when (command) {
+            TeslaCommand.SET_TEMPS -> {
+                val temp = (targetTempC ?: prefs.climateTargetTemp.toDouble())
+                    .coerceIn(
+                        AppPreferences.TESLA_CLIMATE_MIN_TEMP.toDouble(),
+                        AppPreferences.TESLA_CLIMATE_MAX_TEMP.toDouble()
+                    )
+                val formatted = String.format(Locale.US, "%.1f", temp)
+                "{\"driver_temp\":$formatted,\"passenger_temp\":$formatted}"
+            }
+            else -> command.fixedBody ?: "{}"
         }
     }
 
@@ -314,56 +333,46 @@ class TeslaRepository private constructor(context: Context) {
         }
     }
 
-    private fun ensureVehicleIdentifier(accessToken: String): String? {
-        val vin = prefs.teslaVehicleVin
-        if (vin.isNotBlank()) return vin
-        val id = prefs.teslaVehicleId
-        if (id > 0L) return id.toString()
-        // 아직 차량을 고르지 않았고 계정에 차량이 1대(또는 첫 차량)라면 자동으로 해석한다.
-        val vehicles = http.getVehicles(currentBaseUrl(), accessToken)
-        val vehicle = resolveVehicle(vehicles) ?: return null
-        rememberVehicle(vehicle)
-        return vehicle.vin.ifBlank { vehicle.id.toString() }
-    }
-
     private fun wakeAndFetch(
         base: String,
         accessToken: String,
         vehicle: TeslaVehicleSummary
     ): TeslaFetchResult {
-        try {
-            http.wakeUp(base, accessToken, vehicle.id)
+        val poller = TeslaWakePoller(
+            intervalMs = WAKE_POLL_INTERVAL_MS,
+            maxWaitMs = WAKE_MAX_WAIT_MS
+        )
+        val outcome = try {
+            poller.wakeAndWait(
+                wake = { http.wakeUp(base, accessToken, vehicle.id) },
+                stateOf = { http.getVehicles(base, accessToken).firstOrNull { it.id == vehicle.id }?.state }
+            )
         } catch (e: TeslaApiException) {
-            if (e.errorCode != "asleep" && e.httpCode != 408) throw e
+            if (e.httpCode == 401) throw e
+            return TeslaFetchResult.Asleep("offline", fileStore.loadCachedVehicleData())
         }
-        var state = "waking"
-        for (attempt in 0 until WAKE_POLL_ATTEMPTS) {
-            if (attempt > 0) {
-                try {
-                    Thread.sleep(WAKE_POLL_INTERVAL_MS)
-                } catch (e: InterruptedException) {
-                    Thread.currentThread().interrupt()
-                    break
-                }
-            }
-            val vehicles = http.getVehicles(base, accessToken)
-            val refreshed = vehicles.firstOrNull { it.id == vehicle.id }
-            if (refreshed != null) {
-                state = refreshed.state
-                if (state.equals(STATE_ONLINE, ignoreCase = true)) {
-                    val data = http.getVehicleData(base, accessToken, vehicle.id)
-                    fileStore.saveCachedVehicleData(data)
-                    return TeslaFetchResult.Online(refreshed, data)
-                }
+        if (!outcome.awake) {
+            return TeslaFetchResult.Asleep(outcome.state, fileStore.loadCachedVehicleData())
+        }
+        return try {
+            val data = http.getVehicleData(base, accessToken, vehicle.id)
+            fileStore.saveCachedVehicleData(data)
+            TeslaFetchResult.Online(vehicle.copy(state = TeslaWakePoller.STATE_ONLINE), data)
+        } catch (e: TeslaApiException) {
+            if (e.httpCode == 401) throw e
+            if (e.errorCode == "asleep" || e.httpCode == 408) {
+                TeslaFetchResult.Asleep("offline", fileStore.loadCachedVehicleData())
+            } else {
+                TeslaFetchResult.Error(e.message ?: "테슬라 상태를 확인하지 못했습니다.")
             }
         }
-        return TeslaFetchResult.Asleep(state, fileStore.loadCachedVehicleData())
     }
 
     companion object {
         const val STATE_ONLINE = "online"
-        private const val WAKE_POLL_ATTEMPTS = 4
-        private const val WAKE_POLL_INTERVAL_MS = 3_000L
+        const val PROGRESS_WAKING = "차량 깨우는 중…"
+        private const val WAKE_POLL_INTERVAL_MS = TeslaWakePoller.DEFAULT_INTERVAL_MS
+        private const val WAKE_MAX_WAIT_MS = TeslaWakePoller.DEFAULT_MAX_WAIT_MS
 
         @Volatile
         private var instance: TeslaRepository? = null

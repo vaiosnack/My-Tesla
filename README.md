@@ -1,4 +1,4 @@
-# 마이테슬라 (MyTesla) v1.0.0
+# 마이테슬라 (MyTesla) v1.1.0
 
 테슬라 차량(모델 Y 등)을 쓰는 운전자를 위한 **개인용 안드로이드 동반 앱**입니다.
 차량 블루투스에 탑승하면 알림이 자동으로 켜지고, 출발 순간에만 실시간으로
@@ -6,25 +6,34 @@
 하차하면 알림이 꺼지면서 **정확한 주차 위치**를 저장합니다.
 
 - 패키지명: `com.example.teslacam` (기존 설치본 위 덮어쓰기 설치로 저장된 API 키·토큰 보존)
-- 버전: `versionName "1.0.0"`, `versionCode 11` (minSdk 26 / targetSdk 35)
+- 버전: `versionName "1.1.0"`, `versionCode 12` (minSdk 26 / targetSdk 35)
 - 저장소: `https://github.com/vaiosnack/My-Tesla` (`main`)
 
 ---
 
 ## 1. 화면 구성
 
-하단 탭은 **홈 / 설정 / 기록** 3개이고, 별도로 **테슬라 API 설정 팝업**과 다크 테마 **운전 간편 화면**이 있습니다.
+하단 탭은 **홈 / 설정 / 기록** 3개이고, 별도로 **차량 상태 전체 화면**, **테슬라 API 설정 팝업**, 다크 테마 **운전 간편 화면**이 있습니다.
 
 ### ① 홈
 - 상단: `마이테슬라` + **온라인/오프라인** 상태 배지
 - **알림 스위치 카드**: 기본값 **OFF**. 수동으로 켜고 끌 수 있고, 탑승 시 자동으로 ON 됩니다.
-- **차량 카드**: 차량번호/이름, 실외 온도(°C), 배터리 %, 주행가능거리(km), 배터리 바,
-  `타이어 42 / 42 / 43 / 42 psi`
+- **차량 카드**: 차량번호/이름 + **`자세히 ›`**, 배터리 % · 주행가능거리(km) · `한도 XX%` 배지, 배터리 바,
+  상태 배지(`잠금됨`/`잠금 해제`, `센트리 ON/OFF`, `실내 XX°`, `외부 XX°`), `충전 상태 · 타이어 42/42/43/42 psi`
 - **빠른 버튼 3개**: `공조 예열` / `브리핑`(수동 즉시 재생) / `주차 공유`
+- **제어 버튼 2×2**: `트렁크 열기` · `트렁크 닫기` · `프렁크 열기` · `도어 잠금해제` + 진행 상태 한 줄(`차량 깨우는 중…` → `명령 실행 중…` → `완료`/오류)
 - **마지막 주차 위치 카드**: 위치(좌표), 시각 · 배터리 %, `지도에서 열기`
 - 다크 버튼: **`운전 간편 화면`**
 
-### ② 설정 (단일 화면 · 기능 ON/OFF)
+### ② 차량 상태 전체 (`자세히 ›`)
+- 헤더 `‹ 차량 상태` + **`새로고침`**(절전 차량이면 자동 `wake_up` 후 최대 ~28초 대기해 갱신)
+- 4개 카드: **배터리 · 충전**(잔량/주행가능, 충전 상태·한도, 남은 시간, 충전 출력, 배터리 히터, 충전 포트),
+  **온도 · 공조**(실내/실외, 공조·목표 온도, 시트 열선, 핸들 열선),
+  **열림 · 보안**(도어 잠금·센트리, 도어 4개, 트렁크/프렁크, 창문 4개, 발렛 모드),
+  **타이어 · 주행 · 차량**(타이어 4륜 psi, 기어·속도 km/h, 누적 주행거리 km·SW 버전)
+- 응답에 없는 값은 모두 `-`로 안전하게 표시
+
+### ③ 설정 (단일 화면 · 기능 ON/OFF)
 - **차량 블루투스** 기기 선택 행(`선택` 버튼 → 페어링 목록. MAC 주소 최우선, 미선택 시 이름 키워드 폴백)
 - **브리핑 시작** 세그먼트 3개: `운전 시작`(기본) / `BT 연결 시` / `수동`
 - 기능 ON/OFF 토글 + 기준값:
@@ -41,18 +50,21 @@
 - 하단 파란 버튼 **`저장`** — 모든 토글·숫자를 검증(SettingsValidator)한 뒤 저장하고 짧은 Toast
 - 그 아래 **`테슬라 API 설정`** → 별도 팝업 다이얼로그
 
-### ③ 테슬라 API 설정 (별도 팝업 다이얼로그)
+### ④ 테슬라 API 설정 (별도 팝업 다이얼로그)
 - 리전(한국/북미 · 유럽 · 중국), Client ID, Client Secret, Refresh Token, 차량 VIN, 프록시 URL(선택)
-- 상태 배지: `연결됨` / `미설정` / `오류`
+- 다시 열면 저장된 리전·Client ID·VIN·프록시를 그대로 채우고, 비밀값이 저장돼 있으면 `•••••••••• (저장됨)` 안내만 보여 줍니다.
+  비밀값 칸을 비워 두고 다른 칸만 저장해도 저장된 비밀값을 덮어쓰지 않습니다(새 값을 입력했을 때만 교체).
+- 상태 배지: `연결됨 (값 자동 유지)`(연결 테스트 성공) / `저장됨 (연결 테스트 전)` / `미설정` / `오류` — 열자마자 빨간 오류를 띄우지 않습니다.
 - 하단 버튼: `연결 테스트` / `저장`, 우상단 `X` 닫기
 - Client Secret · Refresh Token · Access Token은 `TeslaSecureStore`(Android Keystore AES-GCM)에만 암호화 저장하며
   평문·백업·로그에 남기지 않습니다. 기존 키 이름을 그대로 써서 이전 설치본의 저장값이 유지됩니다.
 
-### ④ 운전 간편 화면 (`SimpleDriveActivity`, 다크 테마)
-- 상단: 배터리 %, 주행가능거리, `타이어 ○○ / ○○ / ○○ / ○○ psi · ○°C`
-- 2×2 대형 버튼: `알림 중지/시작` / `공조 예열` / `브리핑` / `주차 공유`
+### ⑤ 운전 간편 화면 (`SimpleDriveActivity`, 다크 테마)
+- 상단 카드: 배터리 %, 주행가능거리, `실내 XX° · 외부 XX° · 잠금 · 센트리 ON`, `타이어 ○○/○○/○○/○○ psi · 한도 XX%`
+- 2×3 대형 버튼: `알림 중지/시작` · `공조 예열` · `트렁크 열기` · `트렁크 닫기` · `프렁크 열기` · `도어 잠금해제`
+- 하단 행: `브리핑` · `주차 공유`
 
-### ⑤ 기록 탭
+### ⑥ 기록 탭
 - 최근 주행 요약 목록(출발~도착 시각 · 거리 · 시간, 최신순 최대 100건)
 - 하단 `백업` / `복원` 버튼 — SAF(Storage Access Framework)로 JSON 파일 1개.
   **비밀값(Client Secret·토큰)은 백업에서 제외**하며, 복원은 `tmp → fsync → rename` 원자적 교체,
@@ -97,7 +109,21 @@
 
 ---
 
-## 4. 주차 위치 정확도 설계 (`ParkingLocationSelector`)
+## 4. 원격 제어 · 자동 깨우기 (v1.1.0)
+
+- 제어 버튼(`공조 예열`, `트렁크 열기/닫기`, `프렁크 열기`, `도어 잠금해제`)이나 「차량 상태」의 `새로고침`을 누르면
+  먼저 차량 상태를 확인하고, **절전/오프라인이면 `POST /api/1/vehicles/{id}/wake_up` 후 온라인이 될 때까지 폴링**(2초 간격, 최대 28초)합니다.
+- 온라인이 되면 명령을 보내고, 그래도 `408`이면 짧게 쉬었다가 `wake_up` 후 **한 번만** 재시도합니다.
+- **백그라운드 주기 조회는 절대 차량을 깨우지 않습니다**(`wakeIfAsleep = false`).
+- `트렁크 열기/닫기`, `프렁크 열기`는 보내기 전에 현재 상태를 확인해 이미 원하는 상태면 명령을 보내지 않고 `이미 열려 있어요`/`이미 닫혀 있어요`를 안내합니다(뒤집힘 방지).
+- Fleet API 본문: `actuate_trunk` `{"which_trunk":"rear"|"front"}`, `door_unlock` `{}`.
+- `actuate_trunk`·`door_unlock`은 서명된 차량 명령이 필요해 **프록시 URL**(https, tesla-http-proxy 등)이 없으면 `프록시 URL 설정이 필요해요`로 안내하고 보내지 않습니다.
+- 진행 상태: `명령 준비 중…` → `차량 깨우는 중…` → `명령 실행 중…` → `완료`(또는 오류 문구)
+- 상태 조회는 `vehicle_data?endpoints=charge_state;climate_state;vehicle_state;drive_state;location_data`로 요청합니다.
+
+---
+
+## 5. 주차 위치 정확도 설계 (`ParkingLocationSelector`)
 
 예전에는 블루투스 해제 순간 주행 중 받았던 오래된 위치 캐시(도로 위 좌표)가 주차 위치로 저장되는 문제가 있었습니다.
 v1.0.0은 아래 규칙으로만 주차 위치를 저장·보강합니다.
@@ -113,7 +139,7 @@ v1.0.0은 아래 규칙으로만 주차 위치를 저장·보강합니다.
 
 ---
 
-## 5. 프라이버시 · HTTPS 통신 노트
+## 6. 프라이버시 · HTTPS 통신 노트
 
 - 앱은 평문 HTTP를 허용하지 않습니다(`usesCleartextTraffic="false"`). 모든 외부 통신은 HTTPS입니다.
 - **Open-Meteo**(`api.open-meteo.com`) — 날씨 브리핑/결빙 판단에 필요할 때만, 좌표를 소수 넷째 자리(≈11m)로 낮춰 1회 전송합니다. API 키 없음.
@@ -125,7 +151,7 @@ v1.0.0은 아래 규칙으로만 주차 위치를 저장·보강합니다.
 
 ---
 
-## 6. 빌드 · 고정 서명키
+## 7. 빌드 · 고정 서명키
 
 ```bash
 export JAVA_HOME=<JDK 17>
@@ -145,7 +171,7 @@ export ANDROID_HOME=<Android SDK: platform 35, build-tools 35.0.0>
 
 ---
 
-## 7. 코드 구조
+## 8. 코드 구조
 
 ```
 app/src/main/java/com/example/teslacam/
@@ -155,7 +181,8 @@ app/src/main/java/com/example/teslacam/
   service/    MyTeslaService · BluetoothReceiver · BootReceiver · AutoStartSupport/Notifier
               TtsHelper · TripTracker · TripHistoryStore · WeatherBriefing · WeatherClient
   tesla/      TeslaRepository · TeslaHttpClient · TeslaAuthManager · TeslaSecureStore · TeslaDataParser
-              TeslaModels · ParkingLocationSelector · ParkingSnapshotHelper · TeslaParkingCheckReceiver
+              TeslaModels · TeslaApiConfig · TeslaRemoteCommands · TeslaStatusScreenFormatter
+              ParkingLocationSelector · ParkingSnapshotHelper · TeslaParkingCheckReceiver
               TeslaAlertEvaluator · TeslaNotifier · TeslaStatusFormatter · ParkingShareFormatter
               TeslaFileStore · TpmsUnitMigrator
   ui/         MainActivity · SimpleDriveActivity · ParkingShareLauncher

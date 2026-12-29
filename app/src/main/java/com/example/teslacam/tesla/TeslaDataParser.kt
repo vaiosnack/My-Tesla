@@ -70,6 +70,7 @@ object TeslaDataParser {
         val batteryRangeMi = optDoubleOrNull(charge, "battery_range")
         val estRangeMi = optDoubleOrNull(charge, "est_battery_range")
         val odometerMi = optDoubleOrNull(state, "odometer")
+        val speedMph = optDoubleOrNull(drive, "speed")
 
         val tirePressures = parseTirePressures(state)
 
@@ -102,7 +103,19 @@ object TeslaDataParser {
             driveLatitude = optDoubleOrNull(drive, "latitude"),
             driveLongitude = optDoubleOrNull(drive, "longitude"),
             shiftState = optStringOrNull(drive, "shift_state"),
-            speedMph = optDoubleOrNull(drive, "speed")
+            speedMph = speedMph,
+            minutesToFullCharge = optIntOrNull(charge, "minutes_to_full_charge"),
+            chargerPowerKw = optDoubleOrNull(charge, "charger_power"),
+            chargerActualCurrentA = optDoubleOrNull(charge, "charger_actual_current"),
+            chargerVoltageV = optDoubleOrNull(charge, "charger_voltage"),
+            batteryHeaterOn = optBooleanOrNull(charge, "battery_heater_on"),
+            chargePortLatch = optStringOrNull(charge, "charge_port_latch"),
+            driverTempSettingC = optDoubleOrNull(climate, "driver_temp_setting"),
+            seatHeaterLeft = optIntOrNull(climate, "seat_heater_left"),
+            seatHeaterRight = optIntOrNull(climate, "seat_heater_right"),
+            steeringWheelHeater = optBooleanOrNull(climate, "steering_wheel_heater"),
+            valetMode = optBooleanOrNull(state, "valet_mode"),
+            speedKmh = speedMph?.let { it * KM_PER_MILE }
         )
     }
 
@@ -239,6 +252,18 @@ object TeslaDataParser {
         putNullable(obj, "driveLongitude", data.driveLongitude)
         putNullable(obj, "shiftState", data.shiftState)
         putNullable(obj, "speedMph", data.speedMph)
+        putNullable(obj, "minutesToFullCharge", data.minutesToFullCharge)
+        putNullable(obj, "chargerPowerKw", data.chargerPowerKw)
+        putNullable(obj, "chargerActualCurrentA", data.chargerActualCurrentA)
+        putNullable(obj, "chargerVoltageV", data.chargerVoltageV)
+        putNullable(obj, "batteryHeaterOn", data.batteryHeaterOn)
+        putNullable(obj, "chargePortLatch", data.chargePortLatch)
+        putNullable(obj, "driverTempSettingC", data.driverTempSettingC)
+        putNullable(obj, "seatHeaterLeft", data.seatHeaterLeft)
+        putNullable(obj, "seatHeaterRight", data.seatHeaterRight)
+        putNullable(obj, "steeringWheelHeater", data.steeringWheelHeater)
+        putNullable(obj, "valetMode", data.valetMode)
+        putNullable(obj, "speedKmh", data.speedKmh)
         obj.put("fetchedAtMillis", data.fetchedAtMillis)
         root.put("response", obj)
         return root.toString()
@@ -287,7 +312,19 @@ object TeslaDataParser {
                 driveLatitude = optDoubleOrNull(obj, "driveLatitude"),
                 driveLongitude = optDoubleOrNull(obj, "driveLongitude"),
                 shiftState = optStringOrNull(obj, "shiftState"),
-                speedMph = optDoubleOrNull(obj, "speedMph")
+                speedMph = optDoubleOrNull(obj, "speedMph"),
+                minutesToFullCharge = optIntOrNull(obj, "minutesToFullCharge"),
+                chargerPowerKw = optDoubleOrNull(obj, "chargerPowerKw"),
+                chargerActualCurrentA = optDoubleOrNull(obj, "chargerActualCurrentA"),
+                chargerVoltageV = optDoubleOrNull(obj, "chargerVoltageV"),
+                batteryHeaterOn = optBooleanOrNull(obj, "batteryHeaterOn"),
+                chargePortLatch = optStringOrNull(obj, "chargePortLatch"),
+                driverTempSettingC = optDoubleOrNull(obj, "driverTempSettingC"),
+                seatHeaterLeft = optIntOrNull(obj, "seatHeaterLeft"),
+                seatHeaterRight = optIntOrNull(obj, "seatHeaterRight"),
+                steeringWheelHeater = optBooleanOrNull(obj, "steeringWheelHeater"),
+                valetMode = optBooleanOrNull(obj, "valetMode"),
+                speedKmh = optDoubleOrNull(obj, "speedKmh")
             )
         } catch (e: Exception) {
             null

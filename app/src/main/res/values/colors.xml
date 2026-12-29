@@ -17,10 +17,43 @@
     <!-- 런처 아이콘 배경 (정면 화이트 모델 Y 아이콘의 하늘색과 어울리는 파랑) -->
     <color name="ic_launcher_background">#4B93F8</color>
 
+    <!-- 홈 제어 버튼 (v1.1.0) -->
+    <color name="control_trunk_open_bg">#E7F0FF</color>
+    <color name="control_trunk_open_stroke">#1E6BFF</color>
+    <color name="control_trunk_open_text">#1E6BFF</color>
+    <color name="control_trunk_close_bg">#FFFFFF</color>
+    <color name="control_trunk_close_stroke">#B9C4D3</color>
+    <color name="control_trunk_close_text">#141B24</color>
+    <color name="control_frunk_open_bg">#FFF4D6</color>
+    <color name="control_frunk_open_stroke">#E0A100</color>
+    <color name="control_frunk_open_text">#8A5A00</color>
+    <color name="control_door_unlock_bg">#DFF5EA</color>
+    <color name="control_door_unlock_stroke">#12855A</color>
+    <color name="control_door_unlock_text">#12855A</color>
+
+    <!-- 상태 배지 / 필 (v1.1.0) -->
+    <color name="pill_success_bg">#DFF5EA</color>
+    <color name="pill_success_text">#12855A</color>
+    <color name="pill_primary_bg">#E7F0FF</color>
+    <color name="pill_primary_text">#1E6BFF</color>
+    <color name="pill_neutral_bg">#EEF2F8</color>
+    <color name="pill_neutral_text">#5A6572</color>
+    <color name="pill_error_bg">#FDE7E7</color>
+    <color name="pill_error_text">#C62828</color>
+
     <!-- 운전 간편 화면 (다크 큰글씨) -->
     <color name="simple_background">#000000</color>
     <color name="simple_text">#FFFFFF</color>
     <color name="simple_text_muted">#9AA0A6</color>
     <color name="simple_accent">#3D8BFF</color>
-    <color name="simple_button">#1E1E1E</color>
+    <color name="simple_card">#1A1F2B</color>
+    <color name="simple_btn_alert">#8A1F1F</color>
+    <color name="simple_btn_climate">#1D4F9E</color>
+    <color name="simple_btn_trunk_open">#1F3B6B</color>
+    <color name="simple_btn_trunk_close">#1F2937</color>
+    <color name="simple_btn_frunk_open">#7A4A12</color>
+    <color name="simple_btn_door_unlock">#1E5C3B</color>
+    <color name="simple_btn_bottom">#232A36</color>
+    <color name="simple_status_ok">#6DD59F</color>
+    <color name="simple_status_error">#FF8A80</color>
 </resources>

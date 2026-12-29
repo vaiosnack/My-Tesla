@@ -280,6 +280,13 @@ class AppPreferences(context: Context) {
             prefs.edit().putString(KEY_TESLA_COMMAND_PROXY_URL, value.trim()).apply()
         }
 
+    /** 마지막 연결 테스트가 성공했는지(값이 자동 유지되는 연결 상태 표시용). 설정을 바꾸면 다시 false가 된다. */
+    var teslaConnectionVerified: Boolean
+        get() = prefs.getBoolean(KEY_TESLA_CONNECTION_VERIFIED, false)
+        set(value) {
+            prefs.edit().putBoolean(KEY_TESLA_CONNECTION_VERIFIED, value).apply()
+        }
+
     /** 캐시한 access token 만료 시각(ms). 비밀값 자체는 TeslaSecureStore에 있다. */
     var teslaAccessTokenExpiresAt: Long
         get() = prefs.getLong(KEY_TESLA_ACCESS_TOKEN_EXPIRES_AT, 0L)
@@ -331,6 +338,7 @@ class AppPreferences(context: Context) {
             .remove(KEY_TESLA_VEHICLE_INPUT)
             .remove(KEY_TESLA_COMMAND_PROXY_URL)
             .remove(KEY_TESLA_ACCESS_TOKEN_EXPIRES_AT)
+            .putBoolean(KEY_TESLA_CONNECTION_VERIFIED, false)
             .apply()
     }
 
@@ -412,6 +420,7 @@ class AppPreferences(context: Context) {
         private const val KEY_TESLA_VEHICLE_ID = "tesla_vehicle_id"
         private const val KEY_TESLA_VEHICLE_INPUT = "tesla_vehicle_input"
         private const val KEY_TESLA_COMMAND_PROXY_URL = "tesla_command_proxy_url"
+        private const val KEY_TESLA_CONNECTION_VERIFIED = "tesla_connection_verified"
         private const val KEY_TESLA_ACCESS_TOKEN_EXPIRES_AT = "tesla_access_token_expires_at"
         private const val KEY_TESLA_START_BRIEFING = "tesla_start_briefing"
         private const val KEY_TESLA_WAKE_UP = "tesla_wake_up"

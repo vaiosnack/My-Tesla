@@ -101,7 +101,7 @@ class TeslaHttpClient(
     fun getVehicleData(baseUrl: String, accessToken: String, vehicleId: Long): TeslaVehicleData {
         val response = execute(
             method = "GET",
-            url = "${baseUrl.trimEnd('/')}/api/1/vehicles/$vehicleId/vehicle_data",
+            url = vehicleDataUrl(baseUrl, vehicleId),
             headers = authHeaders(accessToken),
             body = null
         )
@@ -268,7 +268,17 @@ class TeslaHttpClient(
     }
 
     companion object {
-        const val USER_AGENT = "MyTesla/1.0.0"
+        const val USER_AGENT = "MyTesla/1.1.0"
         const val TOKEN_URL = "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"
+
+        /**
+         * `vehicle_data` 엔드포인트는 [endpoints] 쿼리로 받을 섹션을 지정한다(Fleet API 규약: 세미콜론 구분).
+         * URL 인코딩된 세미콜론(%3B)을 쓴다.
+         */
+        const val VEHICLE_DATA_ENDPOINTS_ENCODED =
+            "charge_state%3Bclimate_state%3Bvehicle_state%3Bdrive_state%3Blocation_data"
+
+        fun vehicleDataUrl(baseUrl: String, vehicleId: Long): String =
+            "${baseUrl.trimEnd('/')}/api/1/vehicles/$vehicleId/vehicle_data?endpoints=$VEHICLE_DATA_ENDPOINTS_ENCODED"
     }
 }

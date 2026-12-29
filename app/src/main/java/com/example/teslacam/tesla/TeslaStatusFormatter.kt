@@ -28,6 +28,92 @@ object TeslaStatusFormatter {
     fun formatTemp(tempC: Double?): String =
         if (tempC == null) "-" else String.format(Locale.US, "%.1f°C", tempC)
 
+    // ---------------------------------------------------------------------
+    // v1.1.0 홈 차량 카드 · 운전 간편 화면 요약
+    // ---------------------------------------------------------------------
+
+    /** 홈 카드 한 줄용 짧은 충전 상태. 예: "충전 미연결". */
+    fun chargingStateShortLabel(state: String?): String = when (state?.trim()?.lowercase(Locale.ROOT)) {
+        null, "", "unknown" -> "충전 -"
+        "charging" -> "충전 중"
+        "complete" -> "충전 완료"
+        "disconnected" -> "충전 미연결"
+        "stopped" -> "충전 중지"
+        "starting" -> "충전 시작 중"
+        "nopower" -> "전원 없음"
+        else -> state!!.trim()
+    }
+
+    /** 홈 카드 배지: 잠금됨 / 잠금 해제 / 잠금 -. */
+    fun homeLockBadge(locked: Boolean?): String = when (locked) {
+        true -> "잠금됨"
+        false -> "잠금 해제"
+        null -> "잠금 -"
+    }
+
+    /** 운전 간편 화면 상단 요약용 짧은 잠금 표기: 잠금 / 잠금 해제 / 잠금 -. */
+    fun shortLockLabel(locked: Boolean?): String = when (locked) {
+        true -> "잠금"
+        false -> "잠금 해제"
+        null -> "잠금 -"
+    }
+
+    /** 센트리 배지: 센트리 ON / 센트리 OFF / 센트리 -. */
+    fun homeSentryBadge(sentry: Boolean?): String = when (sentry) {
+        true -> "센트리 ON"
+        false -> "센트리 OFF"
+        null -> "센트리 -"
+    }
+
+    /** 온도 배지: "실내 18°" / "외부 2°". 반올림한다. */
+    fun tempBadge(prefix: String, tempC: Double?): String =
+        if (tempC == null || !tempC.isFinite()) "$prefix -" else "$prefix ${tempC.roundToInt()}°"
+
+    fun homeInsideBadge(tempC: Double?): String = tempBadge("실내", tempC)
+
+    fun homeOutsideBadge(tempC: Double?): String = tempBadge("외부", tempC)
+
+    /** `한도 90%` 배지 문구. 한도가 없으면 null. */
+    fun homeChargeLimitBadge(limitSoc: Int?): String? = limitSoc?.let { "한도 $it%" }
+
+    /** 타이어 4륜을 `42/42/43/42 psi`처럼 공백 없이 짧게 표시한다. */
+    fun compactTiresLine(tires: TeslaTirePressures?): String {
+        val values = listOf(
+            tires?.frontLeftPsi,
+            tires?.frontRightPsi,
+            tires?.rearLeftPsi,
+            tires?.rearRightPsi
+        ).joinToString("/") { value ->
+            if (value == null || !value.isFinite()) {
+                "-"
+            } else {
+                val rounded = (value * 10.0).roundToInt() / 10.0
+                if (rounded == rounded.roundToInt().toDouble()) rounded.roundToInt().toString()
+                else String.format(Locale.US, "%.1f", rounded)
+            }
+        }
+        return "$values psi"
+    }
+
+    /** 홈 카드 한 줄: `충전 미연결 · 타이어 42/42/43/42 psi`. */
+    fun homeChargeTiresLine(data: TeslaVehicleData?): String =
+        "${chargingStateShortLabel(data?.chargingState)} · 타이어 ${compactTiresLine(data?.tirePressuresPsi)}"
+
+    /** 운전 간편 화면 상단 요약: `실내 18° · 외부 2° · 잠금 · 센트리 ON`. */
+    fun simpleStatusLine(data: TeslaVehicleData?): String = listOf(
+        homeInsideBadge(data?.insideTempC),
+        homeOutsideBadge(data?.outsideTempC),
+        shortLockLabel(data?.locked),
+        homeSentryBadge(data?.sentryMode)
+    ).joinToString(" · ")
+
+    /** 운전 간편 화면 타이어 줄: `타이어 42/42/43/42 psi · 충전 한도 90%`. */
+    fun simpleTiresLine(data: TeslaVehicleData?): String {
+        val tires = "타이어 ${compactTiresLine(data?.tirePressuresPsi)}"
+        val limit = homeChargeLimitBadge(data?.chargeLimitSoc) ?: return tires
+        return "$tires · $limit"
+    }
+
     fun formatPsi(psi: Double?): String =
         if (psi == null) "-" else String.format(Locale.US, "%.1f psi", psi)
 

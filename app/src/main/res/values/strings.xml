@@ -13,20 +13,37 @@
     <string name="home_alert_off">알림 OFF</string>
     <string name="home_alert_on">알림 ON</string>
     <string name="home_alert_hint">탑승하면 자동으로 켜집니다</string>
-    <string name="home_vehicle_title">차량</string>
     <string name="home_vehicle_empty">차량 정보가 없습니다</string>
-    <string name="home_label_temp">실외 온도</string>
-    <string name="home_label_battery">배터리</string>
-    <string name="home_label_range">주행가능거리</string>
-    <string name="home_tires_format">타이어 %1$s / %2$s / %3$s / %4$s psi</string>
-    <string name="home_tires_empty">타이어 - / - / - / - psi</string>
-    <string name="home_value_temp_format">%1$.1f°C</string>
+    <string name="home_vehicle_detail">자세히 ›</string>
+    <string name="home_badge_lock_default">잠금 -</string>
+    <string name="home_badge_sentry_default">센트리 -</string>
+    <string name="home_badge_inside_default">실내 -</string>
+    <string name="home_badge_outside_default">외부 -</string>
+    <string name="home_charge_tires_default">충전 - · 타이어 -/-/-/- psi</string>
     <string name="home_value_battery_format">%1$d%%</string>
     <string name="home_value_range_format">%1$d km</string>
     <string name="home_value_placeholder">-</string>
     <string name="home_quick_climate">공조 예열</string>
     <string name="home_quick_briefing">브리핑</string>
     <string name="home_quick_share">주차 공유</string>
+    <string name="home_quick_trunk_open">트렁크 열기</string>
+    <string name="home_quick_trunk_close">트렁크 닫기</string>
+    <string name="home_quick_frunk_open">프렁크 열기</string>
+    <string name="home_quick_door_unlock">도어 잠금해제</string>
+    <string name="home_command_idle"></string>
+    <string name="command_preparing">명령 준비 중…</string>
+    <string name="toast_command_busy">명령을 처리하는 중이에요</string>
+
+    <!-- 차량 상태 전체 -->
+    <string name="status_back">‹ 차량 상태</string>
+    <string name="status_refresh">새로고침</string>
+    <string name="status_section_battery">배터리 · 충전</string>
+    <string name="status_section_climate">온도 · 공조</string>
+    <string name="status_section_security">열림 · 보안</string>
+    <string name="status_section_driving">타이어 · 주행 · 차량</string>
+    <string name="status_refreshing">불러오는 중…</string>
+    <string name="status_refresh_done_at">완료 · %1$s</string>
+    <string name="status_refresh_asleep">차량이 절전 상태예요</string>
     <string name="home_parking_title">마지막 주차 위치</string>
     <string name="home_parking_empty">아직 저장된 주차 위치가 없습니다.</string>
     <string name="home_parking_unconfirmed">정확한 주차 위치 미확인</string>
@@ -38,15 +55,22 @@
 
     <!-- 운전 간편 화면 -->
     <string name="simple_drive_title">운전 간편 화면</string>
-    <string name="simple_tires_temp_format">타이어 %1$s / %2$s / %3$s / %4$s psi · %5$s</string>
     <string name="simple_battery_format">%1$d%%</string>
-    <string name="simple_range_format">주행가능 %1$d km</string>
+    <string name="simple_range_format">%1$d km</string>
     <string name="simple_placeholder">--</string>
     <string name="simple_btn_alert_start">알림 시작</string>
     <string name="simple_btn_alert_stop">알림 중지</string>
     <string name="simple_btn_climate">공조 예열</string>
     <string name="simple_btn_briefing">브리핑</string>
     <string name="simple_btn_share">주차 공유</string>
+    <string name="simple_btn_trunk_open">트렁크 열기</string>
+    <string name="simple_btn_trunk_close">트렁크 닫기</string>
+    <string name="simple_btn_frunk_open">프렁크 열기</string>
+    <string name="simple_btn_door_unlock">도어 잠금해제</string>
+    <string name="simple_status_default">실내 - · 외부 - · 잠금 - · 센트리 -</string>
+    <string name="simple_tires_default">타이어 -/-/-/- psi</string>
+    <string name="simple_command_idle"></string>
+    <string name="simple_need_config">테슬라 API 설정에서 연결 정보를 저장해 주세요.</string>
 
     <!-- 설정 -->
     <string name="settings_bt_title">차량 블루투스</string>
@@ -100,10 +124,13 @@
     <string name="api_refresh_token">Refresh Token</string>
     <string name="api_vin">차량 VIN</string>
     <string name="api_proxy_url">프록시 URL (선택)</string>
-    <string name="api_status_connected">연결됨</string>
+    <string name="api_status_connected_auto">연결됨 (값 자동 유지)</string>
+    <string name="api_status_stored">저장됨 (연결 테스트 전)</string>
     <string name="api_status_unset">미설정</string>
     <string name="api_status_error">오류</string>
     <string name="api_secret_saved_hint">저장됨 · 바꿀 때만 입력</string>
+    <string name="api_secret_saved_placeholder">•••••••••• (저장됨)</string>
+    <string name="api_command_proxy_hint">트렁크·도어 명령에 필요 (https://)</string>
     <string name="api_btn_test">연결 테스트</string>
     <string name="api_btn_save">저장</string>
     <string name="api_btn_close">닫기</string>
@@ -174,9 +201,6 @@
     <string name="action_cancel">취소</string>
     <string name="action_ok">확인</string>
     <string name="action_delete">삭제</string>
-    <string name="toast_command_failed_format">명령 실패: %1$s</string>
-    <string name="toast_climate_sent">공조 예열을 보냈습니다</string>
-    <string name="toast_climate_failed">공조 명령을 보내지 못했습니다</string>
     <string name="toast_climate_need_config">테슬라 API 설정에서 연결 정보를 저장해 주세요.</string>
     <string name="toast_briefing_building">브리핑을 준비하는 중…</string>
     <string name="toast_briefing_empty">읽을 브리핑 내용이 없습니다.</string>

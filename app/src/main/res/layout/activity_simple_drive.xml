@@ -73,7 +73,19 @@
         android:textSize="14sp"
         android:textStyle="bold" />
 
-    <!-- 2×3 제어 버튼 + 하단 브리핑/주차 공유 -->
+    <!-- v1.2.1: 마지막 브리핑 미리보기(실행했을 때만 표시) -->
+    <TextView
+        android:id="@+id/tvSimpleBriefingPreview"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:ellipsize="end"
+        android:maxLines="4"
+        android:textColor="@color/simple_text_muted"
+        android:textSize="12sp"
+        android:visibility="gone" />
+
+    <!-- v1.2.1: 도어 잠금/해제 · 트렁크 열기/닫기 · 프렁크 열기 · 브리핑 · 주차 공유 -->
     <LinearLayout
         android:layout_width="match_parent"
         android:layout_height="0dp"
@@ -126,6 +138,44 @@
             android:orientation="horizontal">
 
             <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSimpleDoorLock"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginEnd="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="@color/simple_btn_door_lock"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/simple_btn_door_lock"
+                android:textColor="@color/simple_text"
+                android:textSize="19sp"
+                android:textStyle="bold"
+                app:cornerRadius="18dp" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnSimpleDoorUnlock"
+                android:layout_width="0dp"
+                android:layout_height="match_parent"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:backgroundTint="@color/simple_btn_door_unlock"
+                android:insetTop="0dp"
+                android:insetBottom="0dp"
+                android:text="@string/simple_btn_door_unlock"
+                android:textColor="@color/simple_text"
+                android:textSize="19sp"
+                android:textStyle="bold"
+                app:cornerRadius="18dp" />
+        </LinearLayout>
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="10dp"
+            android:layout_weight="1"
+            android:orientation="horizontal">
+
+            <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSimpleTrunkOpen"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
@@ -160,36 +210,20 @@
             android:layout_width="match_parent"
             android:layout_height="0dp"
             android:layout_marginTop="10dp"
-            android:layout_weight="1"
+            android:layout_weight="0.62"
             android:orientation="horizontal">
 
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnSimpleFrunkOpen"
                 android:layout_width="0dp"
                 android:layout_height="match_parent"
-                android:layout_marginEnd="6dp"
                 android:layout_weight="1"
                 android:backgroundTint="@color/simple_btn_frunk_open"
                 android:insetTop="0dp"
                 android:insetBottom="0dp"
                 android:text="@string/simple_btn_frunk_open"
                 android:textColor="@color/simple_text"
-                android:textSize="19sp"
-                android:textStyle="bold"
-                app:cornerRadius="18dp" />
-
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnSimpleDoorUnlock"
-                android:layout_width="0dp"
-                android:layout_height="match_parent"
-                android:layout_marginStart="6dp"
-                android:layout_weight="1"
-                android:backgroundTint="@color/simple_btn_door_unlock"
-                android:insetTop="0dp"
-                android:insetBottom="0dp"
-                android:text="@string/simple_btn_door_unlock"
-                android:textColor="@color/simple_text"
-                android:textSize="19sp"
+                android:textSize="17sp"
                 android:textStyle="bold"
                 app:cornerRadius="18dp" />
         </LinearLayout>

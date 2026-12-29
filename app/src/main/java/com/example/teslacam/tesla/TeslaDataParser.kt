@@ -367,11 +367,22 @@ object TeslaDataParser {
         return number.takeIf { it.isFinite() }
     }
 
+    /**
+     * 불리언 파싱. Tesla Fleet API는 `ft`·`rt`·`df`·`pf`·`dr`·`pr`를 boolean으로 보내기도 하고
+     * 예전 구형 API처럼 int(0/1)로 보내기도 한다(v1.2.1). 숫자·문자열 "0"/"1"도 받아들인다.
+     */
     private fun optBooleanOrNull(obj: JSONObject?, key: String): Boolean? {
         if (obj == null || !obj.has(key) || obj.isNull(key)) return null
         return when (val value = obj.opt(key)) {
             is Boolean -> value
-            is String -> value.trim().lowercase(Locale.ROOT).toBooleanStrictOrNull()
+            is Number -> value.toInt() != 0
+            is String -> value.trim().lowercase(Locale.ROOT).let {
+                when (it) {
+                    "true", "1" -> true
+                    "false", "0" -> false
+                    else -> null
+                }
+            }
             else -> null
         }
     }

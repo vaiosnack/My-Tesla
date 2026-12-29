@@ -243,7 +243,7 @@ class TeslaRepository private constructor(context: Context) {
      * 차량 명령 전송.
      *
      * - 프록시 URL이 설정돼 있으면 명령은 그 주소로 보낸다(기존 동작).
-     * - 프록시가 없고 서명 명령(`actuate_trunk` · `door_unlock`)이면 저장된 가상 키 개인키(PEM)로
+     * - 프록시가 없고 서명 명령(`actuate_trunk` · `door_unlock` · `door_lock`)이면 저장된 가상 키 개인키(PEM)로
      *   **휴대폰에서 직접 서명**(`POST /api/1/vehicles/{vin}/signed_command`)해 보낸다. 서버·프록시 불필요.
      * - 프록시도 PEM도 없으면 실행기가 `가상 키 개인키(PEM) 또는 프록시 URL 설정이 필요해요`로 안내한다.
      *
@@ -309,6 +309,7 @@ class TeslaRepository private constructor(context: Context) {
     ): TeslaCommandOutcome {
         val vcpCommand = when (command) {
             TeslaCommand.DOOR_UNLOCK -> VcpVcsecCommand.DOOR_UNLOCK
+            TeslaCommand.DOOR_LOCK -> VcpVcsecCommand.DOOR_LOCK
             TeslaCommand.TRUNK_OPEN -> VcpVcsecCommand.TRUNK_OPEN
             TeslaCommand.TRUNK_CLOSE -> VcpVcsecCommand.TRUNK_CLOSE
             TeslaCommand.FRUNK_OPEN -> VcpVcsecCommand.FRUNK_OPEN

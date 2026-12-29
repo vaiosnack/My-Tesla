@@ -29,9 +29,12 @@
     <string name="home_quick_trunk_open">트렁크 열기</string>
     <string name="home_quick_trunk_close">트렁크 닫기</string>
     <string name="home_quick_frunk_open">프렁크 열기</string>
-    <string name="home_quick_door_unlock">도어 잠금해제</string>
+    <string name="home_quick_door_unlock">도어 해제</string>
+    <string name="home_quick_door_lock">도어 잠금</string>
     <string name="home_command_idle"></string>
     <string name="command_preparing">명령 준비 중…</string>
+    <string name="command_done_format">%1$s 완료</string>
+    <string name="command_failed_format">%1$s 실패 — %2$s</string>
     <string name="toast_command_busy">명령을 처리하는 중이에요</string>
 
     <!-- 차량 상태 전체 -->
@@ -67,7 +70,8 @@
     <string name="simple_btn_trunk_open">트렁크 열기</string>
     <string name="simple_btn_trunk_close">트렁크 닫기</string>
     <string name="simple_btn_frunk_open">프렁크 열기</string>
-    <string name="simple_btn_door_unlock">도어 잠금해제</string>
+    <string name="simple_btn_door_unlock">도어 해제</string>
+    <string name="simple_btn_door_lock">도어 잠금</string>
     <string name="simple_status_default">실내 - · 외부 - · 잠금 - · 센트리 -</string>
     <string name="simple_tires_default">타이어 -/-/-/- psi</string>
     <string name="simple_command_idle"></string>
@@ -220,6 +224,10 @@
     <string name="toast_climate_need_config">테슬라 API 설정에서 연결 정보를 저장해 주세요.</string>
     <string name="toast_briefing_building">브리핑을 준비하는 중…</string>
     <string name="toast_briefing_empty">읽을 브리핑 내용이 없습니다.</string>
+    <string name="briefing_status_queued">음성 엔진 준비 중…</string>
+    <string name="briefing_playing">브리핑 재생 중</string>
+    <string name="briefing_status_media_muted">미디어 볼륨이 꺼져 있어요 — 폰 볼륨을 올려 주세요</string>
+    <string name="briefing_preview_format">읽을 문장: %1$s</string>
     <string name="dialog_signed_command_title">서명된 차량 명령 필요</string>
     <string name="tesla_signed_command_message">최신 펌웨어는 서명된 차량 명령(EC P-256)을 요구해 일반 REST 명령을 거부했어요. 테슬라 API 설정에서 가상 키 개인키(PEM)를 넣으면 휴대폰에서 직접 서명해 보낼 수 있어요. 또는 명령 프록시(tesla-http-proxy 등) URL을 넣어 주세요.</string>
     <string name="tesla_signed_command_short">서명된 차량 명령 필요 — 테슬라 API 설정에서 가상 키 개인키(PEM)를 입력해 주세요</string>

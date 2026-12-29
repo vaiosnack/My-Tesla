@@ -30,6 +30,9 @@
     <color name="control_door_unlock_bg">#DFF5EA</color>
     <color name="control_door_unlock_stroke">#12855A</color>
     <color name="control_door_unlock_text">#12855A</color>
+    <color name="control_door_lock_bg">#F1E9FF</color>
+    <color name="control_door_lock_stroke">#6B46C1</color>
+    <color name="control_door_lock_text">#5B3BB5</color>
 
     <!-- 상태 배지 / 필 (v1.1.0) -->
     <color name="pill_success_bg">#DFF5EA</color>
@@ -53,6 +56,7 @@
     <color name="simple_btn_trunk_close">#1F2937</color>
     <color name="simple_btn_frunk_open">#7A4A12</color>
     <color name="simple_btn_door_unlock">#1E5C3B</color>
+    <color name="simple_btn_door_lock">#4A2C8F</color>
     <color name="simple_btn_bottom">#232A36</color>
     <color name="simple_status_ok">#6DD59F</color>
     <color name="simple_status_error">#FF8A80</color>

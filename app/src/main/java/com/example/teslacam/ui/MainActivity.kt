@@ -25,6 +25,7 @@ import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
 import com.example.teslacam.R
 import com.example.teslacam.briefing.BriefingEngine
+import com.example.teslacam.briefing.BriefingStatusText
 import com.example.teslacam.data.AppPreferences
 import com.example.teslacam.data.BackupApplyResult
 import com.example.teslacam.data.BackupDecodeResult
@@ -37,7 +38,9 @@ import com.example.teslacam.service.MyTeslaService
 import com.example.teslacam.service.TripHistoryStore
 import com.example.teslacam.service.TripRecord
 import com.example.teslacam.service.TripTracker
+import com.example.teslacam.service.TtsFeedback
 import com.example.teslacam.service.TtsHelper
+import com.example.teslacam.service.TtsListener
 import com.example.teslacam.tesla.ApiStatus
 import com.example.teslacam.tesla.ParkingShareFormatter
 import com.example.teslacam.tesla.ParkingSnapshot
@@ -67,6 +70,7 @@ import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
 import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
+import android.speech.tts.TextToSpeech
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -115,8 +119,10 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnTrunkOpen: MaterialButton
     private lateinit var btnTrunkClose: MaterialButton
     private lateinit var btnFrunkOpen: MaterialButton
+    private lateinit var btnDoorLock: MaterialButton
     private lateinit var btnDoorUnlock: MaterialButton
     private lateinit var tvCommandStatus: TextView
+    private lateinit var tvBriefingPreview: TextView
     private lateinit var tvParkingLocation: TextView
     private lateinit var tvParkingMeta: TextView
     private lateinit var btnOpenMap: MaterialButton
@@ -165,8 +171,35 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnRestore: MaterialButton
 
     private val executor: ExecutorService = Executors.newSingleThreadExecutor()
+    private val briefingExecutor: ExecutorService = Executors.newSingleThreadExecutor()
     private val handler = Handler(Looper.getMainLooper())
     private var ttsHelper: TtsHelper? = null
+    private var briefingRunning = false
+
+    /** v1.2.1: TTS 준비·발화·오류 상태를 상태 줄에 그대로 보여 준다. */
+    private val ttsListener = object : TtsListener {
+        override fun onTtsQueued() {
+            runOnUi { setCommandStatus(getString(R.string.briefing_status_queued), R.color.primary) }
+        }
+
+        override fun onTtsStarted() {
+            runOnUi {
+                val muted = ttsHelper?.isMediaVolumeZero == true
+                setCommandStatus(
+                    TtsFeedback.briefingStatus(getString(R.string.briefing_playing), muted),
+                    if (muted) R.color.error else R.color.success
+                )
+            }
+        }
+
+        override fun onTtsIssue(message: String) {
+            runOnUi { Toast.makeText(this@MainActivity, message, Toast.LENGTH_LONG).show() }
+        }
+
+        override fun onTtsError(message: String) {
+            runOnUi { setCommandStatus(message, R.color.error) }
+        }
+    }
     private var online = false
     private var pendingAlertOnAfterPermission = false
     private var suppressSwitchCallback = false
@@ -297,6 +330,7 @@ class MainActivity : AppCompatActivity() {
     override fun onDestroy() {
         handler.removeCallbacksAndMessages(null)
         executor.shutdownNow()
+        briefingExecutor.shutdownNow()
         ttsHelper?.shutdown()
         ttsHelper = null
         super.onDestroy()
@@ -331,8 +365,10 @@ class MainActivity : AppCompatActivity() {
         btnTrunkOpen = findViewById(R.id.btnTrunkOpen)
         btnTrunkClose = findViewById(R.id.btnTrunkClose)
         btnFrunkOpen = findViewById(R.id.btnFrunkOpen)
+        btnDoorLock = findViewById(R.id.btnDoorLock)
         btnDoorUnlock = findViewById(R.id.btnDoorUnlock)
         tvCommandStatus = findViewById(R.id.tvCommandStatus)
+        tvBriefingPreview = findViewById(R.id.tvBriefingPreview)
         tvParkingLocation = findViewById(R.id.tvParkingLocation)
         tvParkingMeta = findViewById(R.id.tvParkingMeta)
         btnOpenMap = findViewById(R.id.btnOpenMap)
@@ -525,6 +561,7 @@ class MainActivity : AppCompatActivity() {
         btnTrunkOpen.setOnClickListener { runRemoteCommand(TeslaCommand.TRUNK_OPEN) }
         btnTrunkClose.setOnClickListener { runRemoteCommand(TeslaCommand.TRUNK_CLOSE) }
         btnFrunkOpen.setOnClickListener { runRemoteCommand(TeslaCommand.FRUNK_OPEN) }
+        btnDoorLock.setOnClickListener { runRemoteCommand(TeslaCommand.DOOR_LOCK) }
         btnDoorUnlock.setOnClickListener { runRemoteCommand(TeslaCommand.DOOR_UNLOCK) }
         btnBriefing.setOnClickListener { runManualBriefing() }
         btnShareParking.setOnClickListener { shareParking() }
@@ -799,15 +836,26 @@ class MainActivity : AppCompatActivity() {
             }
             runOnUi {
                 commandBusy = false
+                // v1.2.1: 어떤 명령의 결과인지(성공·실패·이미 그 상태) 상태 줄과 토스트로 분명히 알린다.
                 when (result) {
-                    is TeslaCommandResult.Success ->
-                        setCommandStatus(TeslaRemoteCommandExecutor.DONE_PROGRESS, R.color.success)
-                    is TeslaCommandResult.AlreadyInState -> setCommandStatus(result.message, R.color.success)
+                    is TeslaCommandResult.Success -> {
+                        val msg = getString(R.string.command_done_format, command.labelKo)
+                        setCommandStatus(msg, R.color.success)
+                        Toast.makeText(this, msg, Toast.LENGTH_SHORT).show()
+                    }
+                    is TeslaCommandResult.AlreadyInState -> {
+                        setCommandStatus("${command.labelKo} — ${result.message}", R.color.success)
+                        Toast.makeText(this, result.message, Toast.LENGTH_SHORT).show()
+                    }
                     TeslaCommandResult.SignedCommandRequired -> {
                         setCommandStatus(getString(R.string.tesla_signed_command_short), R.color.error)
                         showSignedCommandDialog()
                     }
-                    is TeslaCommandResult.Error -> setCommandStatus(result.message, R.color.error)
+                    is TeslaCommandResult.Error -> {
+                        val msg = getString(R.string.command_failed_format, command.labelKo, result.message)
+                        setCommandStatus(msg, R.color.error)
+                        Toast.makeText(this, msg, Toast.LENGTH_LONG).show()
+                    }
                 }
                 refreshVehicleOnline()
             }
@@ -819,6 +867,17 @@ class MainActivity : AppCompatActivity() {
         tvCommandStatus.setTextColor(ContextCompat.getColor(this, colorRes))
     }
 
+    /** v1.2.1: 브리핑 미리보기 카드 표시/숨김. */
+    private fun showBriefingPreview(text: String?) {
+        if (text.isNullOrBlank()) {
+            tvBriefingPreview.text = ""
+            tvBriefingPreview.visibility = View.GONE
+        } else {
+            tvBriefingPreview.text = text
+            tvBriefingPreview.visibility = View.VISIBLE
+        }
+    }
+
     private fun showSignedCommandDialog() {
         AlertDialog.Builder(this)
             .setTitle(R.string.dialog_signed_command_title)
@@ -827,21 +886,45 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /**
+     * v1.2.1: 수동 「브리핑」.
+     * 서비스 상태·5분 쿨다운과 무관하게 화면에서 바로 실행하고, 빌드 결과·음성 엔진 상태·
+     * 미디어 볼륨을 상태 줄로 보여 주며 읽을 문장을 미리보기 카드에 표시한다.
+     */
     private fun runManualBriefing() {
-        if (prefs.alertsEnabled && MyTeslaService.requestBriefing(this)) {
+        if (briefingRunning) {
             Toast.makeText(this, R.string.toast_briefing_building, Toast.LENGTH_SHORT).show()
             return
         }
+        briefingRunning = true
+        showBriefingPreview(null)
+        setCommandStatus(BriefingStatusText.PREPARING, R.color.primary)
         Toast.makeText(this, R.string.toast_briefing_building, Toast.LENGTH_SHORT).show()
-        executor.execute {
-            val result = BriefingEngine.build(applicationContext, prefs)
+        briefingExecutor.execute {
+            val result = try {
+                BriefingEngine.build(applicationContext, prefs)
+            } catch (e: Exception) {
+                null
+            }
             runOnUi {
-                if (!result.hasSpeech) {
-                    Toast.makeText(this, R.string.toast_briefing_empty, Toast.LENGTH_SHORT).show()
+                briefingRunning = false
+                if (result == null || !result.hasSpeech) {
+                    setCommandStatus(BriefingStatusText.NO_CONTENT, R.color.error)
+                    Toast.makeText(this, R.string.toast_briefing_empty, Toast.LENGTH_LONG).show()
                     return@runOnUi
                 }
-                val helper = ttsHelper ?: TtsHelper(this).also { ttsHelper = it }
-                helper.speak(result.speech, queueIfNotReady = true)
+                showBriefingPreview(BriefingStatusText.preview(result))
+                val muted = ttsHelper?.isMediaVolumeZero == true
+                setCommandStatus(
+                    TtsFeedback.briefingStatus(BriefingStatusText.ready(result), muted),
+                    if (muted) R.color.error else R.color.primary
+                )
+                val helper = ttsHelper ?: TtsHelper(applicationContext, ttsListener).also { ttsHelper = it }
+                helper.speak(
+                    result.speech,
+                    queueMode = TextToSpeech.QUEUE_FLUSH,
+                    queueIfNotReady = true
+                )
                 result.safetyWarning?.let { warn ->
                     com.example.teslacam.tesla.TeslaNotifier.notifySafety(this, warn)
                 }

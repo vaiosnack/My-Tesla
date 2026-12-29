@@ -37,7 +37,22 @@ enum class TeslaCommand(
     TRUNK_OPEN("actuate_trunk", fixedBody = "{\"which_trunk\":\"rear\"}", requiresProxy = true),
     TRUNK_CLOSE("actuate_trunk", fixedBody = "{\"which_trunk\":\"rear\"}", requiresProxy = true),
     FRUNK_OPEN("actuate_trunk", fixedBody = "{\"which_trunk\":\"front\"}", requiresProxy = true),
-    DOOR_UNLOCK("door_unlock", fixedBody = "{}", requiresProxy = true)
+    DOOR_UNLOCK("door_unlock", fixedBody = "{}", requiresProxy = true),
+    /** v1.2.1: 도어 잠금. Fleet API `door_lock` · VCP `RKE_ACTION_LOCK(1)`. */
+    DOOR_LOCK("door_lock", fixedBody = "{}", requiresProxy = true);
+
+    /** 화면 상태 문구에 쓰는 한국어 이름. */
+    val labelKo: String
+        get() = when (this) {
+            CLIMATE_ON -> "공조 예열"
+            CLIMATE_OFF -> "공조 끄기"
+            SET_TEMPS -> "공조 온도"
+            TRUNK_OPEN -> "트렁크 열기"
+            TRUNK_CLOSE -> "트렁크 닫기"
+            FRUNK_OPEN -> "프렁크 열기"
+            DOOR_UNLOCK -> "도어 해제"
+            DOOR_LOCK -> "도어 잠금"
+        }
 }
 
 /** `/api/1/vehicles` 응답의 차량 요약. */
@@ -322,7 +337,14 @@ data class ParkingSnapshot(
             val value = obj.opt(key) ?: return null
             return when (value) {
                 is Boolean -> value
-                is String -> value.trim().lowercase().toBooleanStrictOrNull()
+                is Number -> value.toInt() != 0
+                is String -> value.trim().lowercase().let {
+                    when (it) {
+                        "true", "1" -> true
+                        "false", "0" -> false
+                        else -> null
+                    }
+                }
                 else -> null
             }
         }

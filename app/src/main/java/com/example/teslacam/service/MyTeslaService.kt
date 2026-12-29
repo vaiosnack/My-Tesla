@@ -113,7 +113,8 @@ class MyTeslaService : Service() {
             }
             ACTION_BRIEFING -> {
                 if (!ensureForeground()) return START_NOT_STICKY
-                begin()
+                // 수동 브리핑 요청으로 서비스를 처음 켰을 때는 「운전 시작」 자동 트리거를 무장하지 않는다.
+                begin(armDriveStart = false)
                 triggerManualBriefing()
                 return START_NOT_STICKY
             }
@@ -243,7 +244,7 @@ class MyTeslaService : Service() {
     // 시작
     // ---------------------------------------------------------------------
 
-    private fun begin() {
+    private fun begin(armDriveStart: Boolean = true) {
         if (locationUpdatesStarted) return
         if (!hasLocationPermission()) {
             Log.w(TAG, "위치 권한이 없어 서비스를 종료합니다.")
@@ -272,11 +273,16 @@ class MyTeslaService : Service() {
         when (prefs.briefingTriggerMode) {
             BriefingTriggerMode.BT_CONNECT -> triggerAutoBriefing()
             BriefingTriggerMode.DRIVE_START -> {
-                if (BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs)) {
-                    driveStartDetector.arm(now)
-                    mainHandler.removeCallbacks(fallbackTick)
-                    mainHandler.postDelayed(fallbackTick, FALLBACK_TICK_MS)
+                if (!armDriveStart) return
+                // v1.2.1: 서비스가 실제로 실행됐다면(차량 BT 자동 시작·수동 알림 시작·재부팅 복원)
+                // 「운전 시작」 감지를 무장한다. 예전에는 이 순간 BT 연결 판정이 한 번만 맞아야 해서,
+                // 권한·타이밍·기기 미선택 등으로 판정이 어긋나면 자동 브리핑이 영구히 울리지 않았다.
+                if (!BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs)) {
+                    Log.i(TAG, "차량 BT 연결 판정은 false이지만 서비스가 실행 중이므로 운전 시작 브리핑 감지를 무장합니다.")
                 }
+                driveStartDetector.arm(now)
+                mainHandler.removeCallbacks(fallbackTick)
+                mainHandler.postDelayed(fallbackTick, FALLBACK_TICK_MS)
             }
             BriefingTriggerMode.MANUAL -> Unit
         }
@@ -310,7 +316,10 @@ class MyTeslaService : Service() {
     private fun triggerAutoBriefing() {
         val nowWall = System.currentTimeMillis()
         val last = prefs.lastDepartureBriefingAtMillis
-        if (last > 0L && nowWall >= last && nowWall - last < BRIEFING_COOLDOWN_MS) return
+        if (last > 0L && nowWall >= last && nowWall - last < BRIEFING_COOLDOWN_MS) {
+            Log.i(TAG, "자동 브리핑 쿨다운(5분)으로 건너뜀: ${nowWall - last}ms 경과")
+            return
+        }
         prefs.lastDepartureBriefingAtMillis = nowWall
         runBriefing()
     }
@@ -332,13 +341,20 @@ class MyTeslaService : Service() {
             }
             mainHandler.post {
                 briefingInProgress = false
-                if (destroyed || result == null) return@post
+                if (destroyed) return@post
+                if (result == null) {
+                    Log.w(TAG, "브리핑 생성 결과가 없어 발화하지 않음")
+                    return@post
+                }
                 if (result.hasSpeech) {
-                    ttsHelper.speak(
+                    val spoken = ttsHelper.speak(
                         result.speech,
                         queueMode = TextToSpeech.QUEUE_FLUSH,
                         queueIfNotReady = true
                     )
+                    Log.i(TAG, "자동 브리핑 발화 요청: started=$spoken, sources=${result.sourceSummary}")
+                } else {
+                    Log.w(TAG, "브리핑 문장이 비어 있어 발화하지 않음")
                 }
                 result.safetyWarning?.let { TeslaNotifier.notifySafety(this, it) }
             }

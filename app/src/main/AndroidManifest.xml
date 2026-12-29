@@ -38,6 +38,21 @@
         android:name="android.hardware.location.gps"
         android:required="false" />
 
+    <!--
+        v1.2.1: Android 11+ 패키지 가시성. targetSdk 30+ 앱이 TextToSpeech를 쓰려면
+        TTS 엔진 서비스를 쿼리 가능으로 선언해야 한다. 이 선언이 없으면 갤럭시 등에서
+        TextToSpeech 초기화가 ERROR로 실패해 브리핑이 조용히 무음이 된다.
+    -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.TTS_SERVICE" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.VIEW" />
+            <data android:scheme="geo" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:icon="@mipmap/ic_launcher"

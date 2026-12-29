@@ -17,12 +17,32 @@ import com.google.android.gms.location.LocationServices
 import com.google.android.gms.tasks.Tasks
 import java.util.concurrent.TimeUnit
 
-/** 브리핑 결과: TTS로 읽을 문장과 별도 알림으로 띄울 안전 경고. */
+/**
+ * 브리핑 결과: TTS로 읽을 문장과 별도 알림으로 띄울 안전 경고.
+ * v1.2.1: 어떤 항목이 실제로 담겼는지도 남겨 화면 상태 줄·미리보기에 보여 준다.
+ */
 data class BriefingResult(
     val speech: String,
-    val safetyWarning: String?
+    val safetyWarning: String?,
+    val vehicleIncluded: Boolean = false,
+    val iceIncluded: Boolean = false,
+    val weatherIncluded: Boolean = false,
+    val newsCount: Int = 0,
+    val economyCount: Int = 0
 ) {
     val hasSpeech: Boolean get() = speech.isNotBlank()
+
+    /** 예: `차량 · 날씨 · 뉴스 3 · 경제 3`. 아무것도 없으면 `없음`. */
+    val sourceSummary: String
+        get() {
+            val parts = ArrayList<String>(5)
+            if (vehicleIncluded) parts += "차량"
+            if (iceIncluded) parts += "결빙"
+            if (weatherIncluded) parts += "날씨"
+            if (newsCount > 0) parts += "뉴스 $newsCount"
+            if (economyCount > 0) parts += "경제 $economyCount"
+            return if (parts.isEmpty()) "없음" else parts.joinToString(" · ")
+        }
 }
 
 /**
@@ -106,7 +126,15 @@ object BriefingEngine {
                 economyTitles = economyTitles
             )
         )
-        return BriefingResult(speech = speech, safetyWarning = safetyWarning)
+        return BriefingResult(
+            speech = speech,
+            safetyWarning = safetyWarning,
+            vehicleIncluded = !vehicleBriefing.isNullOrBlank() || !safetyWarning.isNullOrBlank(),
+            iceIncluded = !iceWarning.isNullOrBlank(),
+            weatherIncluded = !weatherBriefing.isNullOrBlank(),
+            newsCount = newsTitles.size,
+            economyCount = economyTitles.size
+        )
     }
 
     private fun fetchWeather(context: Context): WeatherSnapshot? {

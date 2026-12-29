@@ -96,10 +96,12 @@ class TeslaWakePoller(
 /**
  * 원격 명령 실행기.
  *
- * 1. 서명 명령이 필요한 명령(`actuate_trunk` · `door_unlock`)은 **프록시 URL**이 있거나 **가상 키
+ * 1. 서명 명령이 필요한 명령(`actuate_trunk` · `door_unlock` · `door_lock`)은 **프록시 URL**이 있거나 **가상 키
  *    개인키(PEM)가 저장돼 온디바이스 서명이 가능**할 때만 보낸다. 둘 다 없으면 보내지 않고 바로 안내한다.
  * 2. 차량이 절전/오프라인이면 `wake_up` 후 온라인이 될 때까지 폴링한다(이 실행기 안에서만 — 백그라운드 폴링은 깨우지 않음).
  * 3. 트렁크·프렁크는 현재 상태를 먼저 확인해 이미 원하는 상태면 명령을 보내지 않는다(반대 동작 방지).
+ *    단, 상태 조회가 403 등으로 실패하면 확인을 건너뛰고 명령을 보낸다(조회 실패로 명령이 막히지 않게).
+ *    도어 잠금/해제는 직전 명령 직후 차량 상태가 늦게 갱신될 수 있어 상태 가드 없이 항상 보낸다.
  * 4. 명령이 408(절전)을 돌려주면 짧게 쉬었다가 `wake_up` + 온라인 대기를 거쳐 한 번만 재시도한다.
  */
 class TeslaRemoteCommandExecutor(
@@ -180,7 +182,12 @@ class TeslaRemoteCommandExecutor(
         }
     }
 
-    /** 트렁크·프렁크는 현재 상태와 원하는 동작이 이미 같으면 명령을 보내지 않는다. */
+    /**
+     * 트렁크·프렁크는 현재 상태와 원하는 동작이 이미 같으면 명령을 보내지 않는다.
+     *
+     * v1.2.1: 상태 조회(`vehicle_data`)가 403·기타 오류로 실패해도 명령을 막지 않는다.
+     * 401만 토큰 갱신 재시도를 위해 상위로 올린다. 상태를 모르면(null·조회 실패) 그대로 보낸다.
+     */
     private fun checkStateGuard(command: TeslaCommand, vehicleId: Long): TeslaCommandResult? {
         val needsGuard = command == TeslaCommand.TRUNK_OPEN ||
             command == TeslaCommand.TRUNK_CLOSE ||
@@ -191,8 +198,10 @@ class TeslaRemoteCommandExecutor(
             gateway.vehicleData(vehicleId)
         } catch (e: TeslaApiException) {
             if (e.httpCode == 401) throw e
-            if (TeslaWakePoller.isAsleepError(e)) return null // 상태 미확인 → 명령 결과의 408 경로로 처리
-            throw e
+            // 절전(408)·403(스코프 부족)·서버 오류 등: 상태 미확인 → 명령을 그대로 보낸다.
+            return null
+        } catch (e: Exception) {
+            return null
         }
         return when (command) {
             TeslaCommand.TRUNK_OPEN ->

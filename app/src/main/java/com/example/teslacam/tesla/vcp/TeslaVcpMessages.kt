@@ -148,9 +148,10 @@ object VcpVcsec {
     const val GENERICERROR_NOT_ALLOWED_OVER_TRANSPORT = 7
 }
 
-/** 앱이 직접 서명해 보내는 VCSEC 명령 4종. */
+/** 앱이 직접 서명해 보내는 VCSEC 명령 5종. */
 enum class VcpVcsecCommand {
     DOOR_UNLOCK,
+    DOOR_LOCK,
     TRUNK_OPEN,
     TRUNK_CLOSE,
     FRUNK_OPEN;
@@ -158,12 +159,14 @@ enum class VcpVcsecCommand {
     /**
      * 공식 `tesla-control` 명령과 같은 매핑을 쓴다 (`pkg/vehicle/actions.go`, `security.go`).
      * - `unlock` → UnsignedMessage.RKEAction = RKE_ACTION_UNLOCK(0)
+     * - `lock` → UnsignedMessage.RKEAction = RKE_ACTION_LOCK(1)
      * - `trunk-open` → ClosureMoveRequest.rearTrunk = CLOSURE_MOVE_TYPE_MOVE(1)
      * - `trunk-close` → ClosureMoveRequest.rearTrunk = CLOSURE_MOVE_TYPE_CLOSE(4)
      * - `frunk-open` → ClosureMoveRequest.frontTrunk = CLOSURE_MOVE_TYPE_MOVE(1)
      */
     fun payload(): ByteArray = when (this) {
         DOOR_UNLOCK -> VcpMessages.unsignedRkeAction(VcpVcsec.RKE_ACTION_UNLOCK)
+        DOOR_LOCK -> VcpMessages.unsignedRkeAction(VcpVcsec.RKE_ACTION_LOCK)
         TRUNK_OPEN -> VcpMessages.unsignedClosureMove(rearTrunk = VcpVcsec.CLOSURE_MOVE_TYPE_MOVE)
         TRUNK_CLOSE -> VcpMessages.unsignedClosureMove(rearTrunk = VcpVcsec.CLOSURE_MOVE_TYPE_CLOSE)
         FRUNK_OPEN -> VcpMessages.unsignedClosureMove(frontTrunk = VcpVcsec.CLOSURE_MOVE_TYPE_MOVE)

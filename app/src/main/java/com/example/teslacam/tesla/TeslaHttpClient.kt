@@ -98,19 +98,31 @@ class TeslaHttpClient(
         return TeslaDataParser.parseVehiclesResponse(response.body)
     }
 
+    /**
+     * `vehicle_data` 조회. 기본 엔드포인트에 `drive_state`까지 요청하고, 토큰에 `vehicle_location` 스코프가 없어
+     * HTTP 403이 오면 위치 의존 섹션을 뺀 `charge_state;climate_state;vehicle_state`로 자동 재시도한다.
+     */
     fun getVehicleData(baseUrl: String, accessToken: String, vehicleId: Long): TeslaVehicleData {
-        val response = execute(
-            method = "GET",
-            url = vehicleDataUrl(baseUrl, vehicleId),
-            headers = authHeaders(accessToken),
-            body = null
-        )
+        val response = fetchVehicleDataResponse(baseUrl, accessToken, vehicleId)
         if (TeslaDataParser.isAsleepResponse(response.code, response.body)) {
             throw TeslaApiException("차량이 절전 상태이거나 응답하지 않습니다(HTTP ${response.code}).", response.code, "asleep")
         }
         ensureSuccess(response, "차량 상태 조회")
         return TeslaDataParser.parseVehicleDataResponse(response.body, System.currentTimeMillis())
             ?: throw TeslaApiException("차량 상태 응답을 해석하지 못했습니다.", response.code)
+    }
+
+    private fun fetchVehicleDataResponse(baseUrl: String, accessToken: String, vehicleId: Long): HttpResponse {
+        val result = TeslaVehicleDataRequest.execute { endpoints ->
+            val response = execute(
+                method = "GET",
+                url = TeslaEndpoints.vehicleDataUrl(baseUrl, vehicleId, endpoints),
+                headers = authHeaders(accessToken),
+                body = null
+            )
+            TeslaHttpResult(response.code, response.body)
+        }
+        return HttpResponse(result.code, result.body)
     }
 
     fun wakeUp(baseUrl: String, accessToken: String, vehicleId: Long): String {
@@ -268,17 +280,17 @@ class TeslaHttpClient(
     }
 
     companion object {
-        const val USER_AGENT = "MyTesla/1.1.0"
+        const val USER_AGENT = "MyTesla/1.1.1"
         const val TOKEN_URL = "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"
 
         /**
-         * `vehicle_data` 엔드포인트는 [endpoints] 쿼리로 받을 섹션을 지정한다(Fleet API 규약: 세미콜론 구분).
-         * URL 인코딩된 세미콜론(%3B)을 쓴다.
+         * `vehicle_data` 엔드포인트는 `endpoints` 쿼리로 받을 섹션을 지정한다(Fleet API 규약: 세미콜론 구분).
+         * 기본값은 `location_data`를 뺀 [TeslaEndpoints.DEFAULT_ENDPOINTS]다.
          */
-        const val VEHICLE_DATA_ENDPOINTS_ENCODED =
-            "charge_state%3Bclimate_state%3Bvehicle_state%3Bdrive_state%3Blocation_data"
-
-        fun vehicleDataUrl(baseUrl: String, vehicleId: Long): String =
-            "${baseUrl.trimEnd('/')}/api/1/vehicles/$vehicleId/vehicle_data?endpoints=$VEHICLE_DATA_ENDPOINTS_ENCODED"
+        fun vehicleDataUrl(
+            baseUrl: String,
+            vehicleId: Long,
+            endpoints: List<String> = TeslaEndpoints.DEFAULT_ENDPOINTS
+        ): String = TeslaEndpoints.vehicleDataUrl(baseUrl, vehicleId, endpoints)
     }
 }

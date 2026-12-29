@@ -1,4 +1,4 @@
-# 마이테슬라 (MyTesla) v1.1.0
+# 마이테슬라 (MyTesla) v1.1.1
 
 테슬라 차량(모델 Y 등)을 쓰는 운전자를 위한 **개인용 안드로이드 동반 앱**입니다.
 차량 블루투스에 탑승하면 알림이 자동으로 켜지고, 출발 순간에만 실시간으로
@@ -6,7 +6,7 @@
 하차하면 알림이 꺼지면서 **정확한 주차 위치**를 저장합니다.
 
 - 패키지명: `com.example.teslacam` (기존 설치본 위 덮어쓰기 설치로 저장된 API 키·토큰 보존)
-- 버전: `versionName "1.1.0"`, `versionCode 12` (minSdk 26 / targetSdk 35)
+- 버전: `versionName "1.1.1"`, `versionCode 13` (minSdk 26 / targetSdk 35)
 - 저장소: `https://github.com/vaiosnack/My-Tesla` (`main`)
 
 ---
@@ -24,9 +24,11 @@
 - **제어 버튼 2×2**: `트렁크 열기` · `트렁크 닫기` · `프렁크 열기` · `도어 잠금해제` + 진행 상태 한 줄(`차량 깨우는 중…` → `명령 실행 중…` → `완료`/오류)
 - **마지막 주차 위치 카드**: 위치(좌표), 시각 · 배터리 %, `지도에서 열기`
 - 다크 버튼: **`운전 간편 화면`**
+- **화면을 아래로 당기면 새로고침**: 절전 차량이면 자동으로 깨워(wake_up) 최신 상태를 갱신하고, 성공·실패 모두 스피너를 멈춥니다.
 
 ### ② 차량 상태 전체 (`자세히 ›`)
-- 헤더 `‹ 차량 상태` + **`새로고침`**(절전 차량이면 자동 `wake_up` 후 최대 ~28초 대기해 갱신)
+- 헤더 `‹ 차량 상태` + **`새로고침`**(절전 차량이면 자동 `wake_up` 후 최대 ~28초 대기해 갱신) — 화면을 아래로 당겨도 새로고침됩니다.
+- v1.1.1 화면 여백: Android 15 edge-to-edge에서도 모든 화면의 상단(상태 표시줄·컷아웃)과 하단(내비게이션 바·키보드)이 잘리지 않도록 시스템 바 여백을 적용하고, 밝은/어두운 배경에 맞춰 상태 표시줄 아이콘 대비를 맞춥니다.
 - 4개 카드: **배터리 · 충전**(잔량/주행가능, 충전 상태·한도, 남은 시간, 충전 출력, 배터리 히터, 충전 포트),
   **온도 · 공조**(실내/실외, 공조·목표 온도, 시트 열선, 핸들 열선),
   **열림 · 보안**(도어 잠금·센트리, 도어 4개, 트렁크/프렁크, 창문 4개, 발렛 모드),
@@ -119,7 +121,8 @@
 - Fleet API 본문: `actuate_trunk` `{"which_trunk":"rear"|"front"}`, `door_unlock` `{}`.
 - `actuate_trunk`·`door_unlock`은 서명된 차량 명령이 필요해 **프록시 URL**(https, tesla-http-proxy 등)이 없으면 `프록시 URL 설정이 필요해요`로 안내하고 보내지 않습니다.
 - 진행 상태: `명령 준비 중…` → `차량 깨우는 중…` → `명령 실행 중…` → `완료`(또는 오류 문구)
-- 상태 조회는 `vehicle_data?endpoints=charge_state;climate_state;vehicle_state;drive_state;location_data`로 요청합니다.
+- 상태 조회는 `vehicle_data?endpoints=charge_state;climate_state;vehicle_state;drive_state`로 요청합니다(v1.1.1에서 `location_data` 제거).
+  토큰에 `vehicle_location` 스코프가 없어 HTTP 403(`missing scopes vehicle_location`)이 오면 위치 의존 섹션을 뺀 `charge_state;climate_state;vehicle_state`로 한 번 자동 재시도해 배터리·충전·온도·공조·열림·보안·타이어·주행거리·SW는 그대로 표시합니다. 다른 403·오류는 재시도하지 않고 그대로 안내합니다.
 
 ---
 
@@ -181,11 +184,11 @@ app/src/main/java/com/example/teslacam/
   service/    MyTeslaService · BluetoothReceiver · BootReceiver · AutoStartSupport/Notifier
               TtsHelper · TripTracker · TripHistoryStore · WeatherBriefing · WeatherClient
   tesla/      TeslaRepository · TeslaHttpClient · TeslaAuthManager · TeslaSecureStore · TeslaDataParser
-              TeslaModels · TeslaApiConfig · TeslaRemoteCommands · TeslaStatusScreenFormatter
+              TeslaModels · TeslaApiConfig · TeslaRemoteCommands · TeslaStatusScreenFormatter · TeslaEndpoints
               ParkingLocationSelector · ParkingSnapshotHelper · TeslaParkingCheckReceiver
               TeslaAlertEvaluator · TeslaNotifier · TeslaStatusFormatter · ParkingShareFormatter
               TeslaFileStore · TpmsUnitMigrator
-  ui/         MainActivity · SimpleDriveActivity · ParkingShareLauncher
+  ui/         MainActivity · SimpleDriveActivity · ParkingShareLauncher · EdgeToEdgeInsets
   util/       PermissionHelper · BluetoothConnectionChecker/Rules · BluetoothDeviceMatcher
               BluetoothEventDeduplicator
 ```

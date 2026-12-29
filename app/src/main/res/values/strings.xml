@@ -52,6 +52,7 @@
     <string name="home_parking_time_format">%1$s</string>
     <string name="home_parking_open_map">지도에서 열기</string>
     <string name="home_simple_drive">운전 간편 화면</string>
+    <string name="home_refresh_done_at">새로고침 완료 · %1$s</string>
 
     <!-- 운전 간편 화면 -->
     <string name="simple_drive_title">운전 간편 화면</string>

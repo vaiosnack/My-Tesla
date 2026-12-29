@@ -1,6 +1,7 @@
 package com.example.teslacam.tesla
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -170,14 +171,15 @@ class TeslaDataParserV110Test {
         val url = TeslaHttpClient.vehicleDataUrl("https://fleet-api.prd.na.vn.cloud.tesla.com/", 42L)
         assertEquals(
             "https://fleet-api.prd.na.vn.cloud.tesla.com/api/1/vehicles/42/vehicle_data" +
-                "?endpoints=charge_state%3Bclimate_state%3Bvehicle_state%3Bdrive_state%3Blocation_data",
+                "?endpoints=charge_state%3Bclimate_state%3Bvehicle_state%3Bdrive_state",
             url
         )
         assertTrue(url.contains("charge_state"))
         assertTrue(url.contains("climate_state"))
         assertTrue(url.contains("vehicle_state"))
         assertTrue(url.contains("drive_state"))
-        assertTrue(url.contains("location_data"))
+        // v1.1.1: 기본 요청에서 location_data 제거(vehicle_location 스코프 없는 토큰의 403 방지)
+        assertFalse(url.contains("location_data"))
     }
 
     @Test

@@ -54,8 +54,8 @@ android {
         applicationId = "com.example.teslacam"
         minSdk = 26
         targetSdk = 35
-        versionCode = 12
-        versionName = "1.1.0"
+        versionCode = 13
+        versionName = "1.1.1"
     }
 
     signingConfigs {
@@ -101,6 +101,8 @@ dependencies {
     implementation("androidx.appcompat:appcompat:1.7.0")
     implementation("com.google.android.gms:play-services-location:21.3.0")
     implementation("com.google.android.material:material:1.12.0")
+    // v1.1.1: 홈 · 차량 상태 전체 화면 당겨서 새로고침
+    implementation("androidx.swiperefreshlayout:swiperefreshlayout:1.1.0")
 
     // JVM 단위 테스트 전용(APK에는 포함되지 않음)
     testImplementation("junit:junit:4.13.2")

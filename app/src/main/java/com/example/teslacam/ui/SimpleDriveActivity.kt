@@ -82,8 +82,10 @@ class SimpleDriveActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, true)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_simple_drive)
+        // 다크 테마 고정: 상태 표시줄·내비게이션 바 아이콘은 밝은 색, 여백은 시스템 바만큼 더한다.
+        EdgeToEdgeInsets.apply(this, findViewById(R.id.simpleRoot), darkBackground = true)
 
         prefs = AppPreferences(this)
         tvBattery = findViewById(R.id.tvSimpleBattery)

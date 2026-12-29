@@ -64,6 +64,7 @@ import com.google.android.material.materialswitch.MaterialSwitch
 import com.google.android.material.progressindicator.LinearProgressIndicator
 import com.google.android.material.textfield.TextInputEditText
 import com.google.android.material.textfield.TextInputLayout
+import androidx.swiperefreshlayout.widget.SwipeRefreshLayout
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -87,7 +88,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var fileStore: TeslaFileStore
 
     // 탭
-    private lateinit var homeScroll: View
+    private lateinit var homeRefresh: SwipeRefreshLayout
     private lateinit var settingsScroll: View
     private lateinit var recordsScroll: View
 
@@ -120,7 +121,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var btnSimpleDrive: MaterialButton
 
     // 차량 상태 전체
-    private lateinit var vehicleStatusScroll: View
+    private lateinit var vehicleStatusRefresh: SwipeRefreshLayout
     private lateinit var btnStatusBack: TextView
     private lateinit var btnStatusRefresh: MaterialButton
     private lateinit var tvStatusRefreshStatus: TextView
@@ -171,6 +172,7 @@ class MainActivity : AppCompatActivity() {
     private var currentVehicleData: TeslaVehicleData? = null
     private var commandBusy = false
     private var refreshingStatus = false
+    private var homePullRefreshing = false
 
     private val statusBackCallback = object : OnBackPressedCallback(false) {
         override fun handleOnBackPressed() {
@@ -226,8 +228,9 @@ class MainActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        WindowCompat.setDecorFitsSystemWindows(window, true)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         setContentView(R.layout.activity_main)
+        EdgeToEdgeInsets.apply(this, findViewById(R.id.rootMain))
 
         prefs = AppPreferences(this)
         repository = TeslaRepository.getInstance(applicationContext)
@@ -237,6 +240,7 @@ class MainActivity : AppCompatActivity() {
 
         bindViews()
         setupBottomNav()
+        setupPullToRefresh()
         setupHome()
         setupVehicleStatus()
         setupSettings()
@@ -280,7 +284,7 @@ class MainActivity : AppCompatActivity() {
     // ---------------------------------------------------------------------
 
     private fun bindViews() {
-        homeScroll = findViewById(R.id.homeScroll)
+        homeRefresh = findViewById(R.id.homeRefresh)
         settingsScroll = findViewById(R.id.settingsScroll)
         recordsScroll = findViewById(R.id.recordsScroll)
 
@@ -311,7 +315,7 @@ class MainActivity : AppCompatActivity() {
         btnOpenMap = findViewById(R.id.btnOpenMap)
         btnSimpleDrive = findViewById(R.id.btnSimpleDrive)
 
-        vehicleStatusScroll = findViewById(R.id.vehicleStatusScroll)
+        vehicleStatusRefresh = findViewById(R.id.vehicleStatusRefresh)
         btnStatusBack = findViewById(R.id.btnStatusBack)
         btnStatusRefresh = findViewById(R.id.btnStatusRefresh)
         tvStatusRefreshStatus = findViewById(R.id.tvStatusRefreshStatus)
@@ -373,13 +377,28 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showTab(tab: Int) {
-        vehicleStatusScroll.visibility = View.GONE
+        vehicleStatusRefresh.visibility = View.GONE
         statusBackCallback.isEnabled = false
-        homeScroll.visibility = if (tab == TAB_HOME) View.VISIBLE else View.GONE
+        homeRefresh.visibility = if (tab == TAB_HOME) View.VISIBLE else View.GONE
         settingsScroll.visibility = if (tab == TAB_SETTINGS) View.VISIBLE else View.GONE
         recordsScroll.visibility = if (tab == TAB_RECORDS) View.VISIBLE else View.GONE
         if (tab == TAB_RECORDS) renderRecords()
         if (tab == TAB_SETTINGS) loadSettingsToUi()
+    }
+
+    // ---------------------------------------------------------------------
+    // 당겨서 새로고침 (v1.1.1)
+    // ---------------------------------------------------------------------
+
+    private fun setupPullToRefresh() {
+        val primary = ContextCompat.getColor(this, R.color.primary)
+        val surface = ContextCompat.getColor(this, R.color.surface)
+        listOf(homeRefresh, vehicleStatusRefresh).forEach { refresh ->
+            refresh.setColorSchemeColors(primary)
+            refresh.setProgressBackgroundColorSchemeColor(surface)
+        }
+        homeRefresh.setOnRefreshListener { refreshFromHomePull() }
+        vehicleStatusRefresh.setOnRefreshListener { refreshVehicleStatus() }
     }
 
     // ---------------------------------------------------------------------
@@ -396,10 +415,10 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun showVehicleStatus() {
-        homeScroll.visibility = View.GONE
+        homeRefresh.visibility = View.GONE
         settingsScroll.visibility = View.GONE
         recordsScroll.visibility = View.GONE
-        vehicleStatusScroll.visibility = View.VISIBLE
+        vehicleStatusRefresh.visibility = View.VISIBLE
         statusBackCallback.isEnabled = true
         tvStatusRefreshStatus.text = ""
         renderVehicleStatus(currentVehicleData ?: fileStore.loadCachedVehicleData())
@@ -424,8 +443,12 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun refreshVehicleStatus() {
-        if (refreshingStatus) return
+        if (refreshingStatus) {
+            vehicleStatusRefresh.isRefreshing = false
+            return
+        }
         if (!prefs.teslaEnabled || !repository.hasStoredCredentials()) {
+            vehicleStatusRefresh.isRefreshing = false
             setStatusRefreshStatus(getString(R.string.toast_climate_need_config), R.color.error)
             return
         }
@@ -439,6 +462,7 @@ class MainActivity : AppCompatActivity() {
             runOnUi {
                 refreshingStatus = false
                 btnStatusRefresh.isEnabled = true
+                vehicleStatusRefresh.isRefreshing = false
                 when (result) {
                     is TeslaFetchResult.Online -> {
                         online = true
@@ -578,7 +602,46 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    /** 홈 화면을 아래로 당겼을 때: 절전 차량이면 깨워서(wakeIfAsleep = true) 최신 상태를 가져온다. */
+    private fun refreshFromHomePull() {
+        if (homePullRefreshing) return
+        if (!prefs.teslaEnabled || !repository.hasStoredCredentials()) {
+            homeRefresh.isRefreshing = false
+            setCommandStatus(getString(R.string.toast_climate_need_config), R.color.error)
+            return
+        }
+        homePullRefreshing = true
+        setCommandStatus(getString(R.string.status_refreshing), R.color.primary)
+        executor.execute {
+            val result = repository.fetchVehicleData(wakeIfAsleep = true) { message ->
+                runOnUi { setCommandStatus(message, R.color.primary) }
+            }
+            runOnUi {
+                homePullRefreshing = false
+                homeRefresh.isRefreshing = false
+                when (result) {
+                    is TeslaFetchResult.Online -> {
+                        online = true
+                        renderStatusBadge()
+                        renderVehicle(result.data)
+                        val time = SimpleDateFormat("HH:mm", Locale.KOREA).format(Date())
+                        setCommandStatus(getString(R.string.home_refresh_done_at, time), R.color.success)
+                    }
+                    is TeslaFetchResult.Asleep -> {
+                        online = false
+                        renderStatusBadge()
+                        result.cached?.let { renderVehicle(it) }
+                        setCommandStatus(getString(R.string.status_refresh_asleep), R.color.text_secondary)
+                    }
+                    is TeslaFetchResult.Error -> setCommandStatus(result.message, R.color.error)
+                }
+                renderParking()
+            }
+        }
+    }
+
     private fun refreshVehicleOnline() {
+        if (homePullRefreshing) return
         if (!prefs.teslaEnabled || !repository.hasStoredCredentials()) {
             online = false
             renderStatusBadge()

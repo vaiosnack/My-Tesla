@@ -190,6 +190,8 @@ class MainActivity : AppCompatActivity() {
     private var briefingRunning = false
     private var selectedTtsVoiceName: String = ""
     private var pendingAfterTtsReady: (() -> Unit)? = null
+    private var ttsPreviewBusy = false
+    private var ttsVoicePickerLoading = false
 
     /** v1.2.1: TTS 준비·발화·오류 상태를 상태 줄에 그대로 보여 준다. */
     private val ttsListener = object : TtsListener {
@@ -1102,24 +1104,19 @@ class MainActivity : AppCompatActivity() {
     private fun showTtsVoicePicker() {
         val helper = ensureTtsHelper()
         val openPicker: () -> Unit = {
-            val voices = helper.koreanVoices()
-            if (voices.isEmpty()) {
-                Toast.makeText(this, R.string.settings_tts_voice_empty, Toast.LENGTH_LONG).show()
-            } else {
-                val labels = ArrayList<String>(voices.size + 1)
-                labels += getString(R.string.settings_tts_voice_auto)
-                voices.forEach { labels += ttsVoiceLabel(it) }
-                val currentIndex = voices.indexOfFirst { it.name == selectedTtsVoiceName }
-                val checked = if (selectedTtsVoiceName.isBlank()) 0 else currentIndex + 1
-                AlertDialog.Builder(this)
-                    .setTitle(R.string.settings_tts_voice_dialog_title)
-                    .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
-                        selectedTtsVoiceName = if (which == 0) "" else voices[which - 1].name
-                        updateTtsVoiceLabel()
-                        dialog.dismiss()
+            if (!ttsVoicePickerLoading) {
+                ttsVoicePickerLoading = true
+                // v1.2.3: engine.voices 같은 Binder IPC는 작업 스레드에서 읽고, 결과 목록을 받아 다이얼로그를 연다.
+                helper.loadKoreanVoices { voices ->
+                    runOnUi {
+                        ttsVoicePickerLoading = false
+                        if (voices.isEmpty()) {
+                            Toast.makeText(this, R.string.settings_tts_voice_empty, Toast.LENGTH_LONG).show()
+                        } else {
+                            showTtsVoiceDialog(voices)
+                        }
                     }
-                    .setNegativeButton(R.string.action_cancel, null)
-                    .show()
+                }
             }
         }
         if (helper.isReady) {
@@ -1130,14 +1127,39 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun showTtsVoiceDialog(voices: List<TtsVoiceSelector.VoiceCandidate>) {
+        val labels = ArrayList<String>(voices.size + 1)
+        labels += getString(R.string.settings_tts_voice_auto)
+        voices.forEach { labels += ttsVoiceLabel(it) }
+        val currentIndex = voices.indexOfFirst { it.name == selectedTtsVoiceName }
+        val checked = if (selectedTtsVoiceName.isBlank()) 0 else currentIndex + 1
+        AlertDialog.Builder(this)
+            .setTitle(R.string.settings_tts_voice_dialog_title)
+            .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
+                selectedTtsVoiceName = if (which == 0) "" else voices[which - 1].name
+                updateTtsVoiceLabel()
+                dialog.dismiss()
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
     private fun previewTtsWithCurrentSettings() {
+        // v1.2.3: 미리 듣기 연타 보호 — 처리 중에는 버튼을 다시 눌러도 무시한다.
+        if (ttsPreviewBusy) return
+        ttsPreviewBusy = true
+        handler.postDelayed({ ttsPreviewBusy = false }, TTS_PREVIEW_COOLDOWN_MS)
         val helper = ensureTtsHelper()
         helper.updateSettings(currentUiTtsSettings())
-        helper.speak(
+        val spoken = helper.speak(
             getString(R.string.tts_preview_sample),
             queueMode = TextToSpeech.QUEUE_FLUSH,
             queueIfNotReady = true
         )
+        // 엔진 초기화 실패 등으로 발화 요청이 아예 안 됐으면 곧바로 다시 누를 수 있게 한다.
+        if (!spoken && !helper.hasPendingOrActiveSpeech) {
+            ttsPreviewBusy = false
+        }
     }
 
     private fun loadSettingsToUi() {
@@ -1684,5 +1706,6 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_RECORDS = 2
         private const val MAX_RECORD_ROWS = 50
         private const val MAX_PEM_FILE_BYTES = 16 * 1024
+        private const val TTS_PREVIEW_COOLDOWN_MS = 1_200L
     }
 }

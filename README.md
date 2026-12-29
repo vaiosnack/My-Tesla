@@ -1,4 +1,4 @@
-# 마이테슬라 (MyTesla) v1.2.2
+# 마이테슬라 (MyTesla) v1.2.3
 
 테슬라 차량(모델 Y 등)을 쓰는 운전자를 위한 **개인용 안드로이드 동반 앱**입니다.
 차량 블루투스에 탑승하면 알림이 자동으로 켜지고, 출발 순간에만 실시간으로
@@ -6,7 +6,7 @@
 하차하면 알림이 꺼지면서 **정확한 주차 위치**를 저장합니다.
 
 - 패키지명: `com.example.teslacam` (기존 설치본 위 덮어쓰기 설치로 저장된 API 키·토큰 보존)
-- 버전: `versionName "1.2.2"`, `versionCode 16` (minSdk 26 / targetSdk 35)
+- 버전: `versionName "1.2.3"`, `versionCode 17` (minSdk 26 / targetSdk 35)
 - 저장소: `https://github.com/vaiosnack/My-Tesla` (`main`)
 
 ---
@@ -187,6 +187,23 @@
 - **종료 배터리 보정 안전장치**: 최근 15분 안에 끝났고 아직 종료 배터리가 없으며 하차 시각 이전인 기록만 1건 보정해, Doze로 늦어진 확인이 새 주행을 오염시키지 않음.
 - **수동 브리핑 직후 중복 방지**: 수동 브리핑도 실제 발화가 시작되면 `lastDepartureBriefingAtMillis`를 기록(수동 자체는 쿨다운 없음).
 - **GPS 정확도 필터**: `TripTracker.onLocation(..., accuracyMeters)`가 정확도 > 50m 좌표를 이동 거리 누적에서 제외.
+
+### 4-4. v1.2.3 음성 미리듣기 앱 멈춤 수정
+
+- **원인**: v1.2.2 `TtsHelper.toCandidate()`가 음성 하나마다 `engine.defaultVoice?.name` Binder IPC를 반복 호출했다.
+  Google TTS는 음성이 수백 개(300~500개)라 메인 스레드에서 이 IPC가 수백 번 동기 실행돼 앱이 그대로 멈췄다(ANR/프리징).
+  `engine.voices`·`setVoice`·`koreanVoices()`·`updateSettings()`·`old.shutdown()`도 모두 메인 스레드에서 실행됐다.
+- **한국어 선행 필터 + `defaultVoice` 1회 조회**: 음성 목록에서 `locale.language == "ko"`만 먼저 추린 뒤 후보로 변환하고,
+  `defaultVoice` 조회는 한국어 음성이 있을 때 **딱 한 번만** 한다(`TtsVoiceCatalog`).
+- **단일 작업 스레드로 이동**: 엔진 생성·`engine.voices`·`setVoice`·`setSpeechRate/Pitch`·`setLanguage`·발화 요청·`old.shutdown()`을
+  전용 작업 스레드(`MyTeslaTts`)에서 순서대로 처리한다. 메인 스레드는 `engine.voices` 같은 Binder IPC를 하지 않는다.
+- **음성 선택 목록 비동기 조회**: `TtsHelper.loadKoreanVoices()`가 작업 스레드에서 목록을 읽고 콜백으로 전달하며,
+  설정 화면(`showTtsVoicePicker`)은 결과가 오면 다이얼로그를 연다. 미리 듣기 버튼은 연타 보호(1.2초)로 한 번만 처리한다.
+- **엔진 세대 번호**: `TtsEngineGeneration`으로 재초기화할 때마다 세대를 올려 이전 엔진의 늦게 도착한 `onInit` 콜백을 무시한다.
+- **변경분만 적용**: `TtsSettingsDiff`로 속도·피치만 바뀌면 음성 재선택(`engine.voices` 조회) 없이 `setSpeechRate`·`setPitch`만 적용한다.
+- **로컬 음성 폴백**: 고른 음성의 `setVoice`가 실패·예외(네트워크 음성 지연 포함)면 네트워크가 필요 없는 로컬 한국어 음성으로 즉시 폴백한다.
+- **단위 테스트**: `V123FixesTest` — 한국어 선행 필터·`defaultVoice` 1회 조회·한국어 없을 때 0회, 표시 정렬·로컬 폴백,
+  속도/피치 변경 시 음성 재선택 생략, 음성/엔진 변경 분류, 엔진 세대 무효화(동시 재초기화 포함).
 
 ---
 

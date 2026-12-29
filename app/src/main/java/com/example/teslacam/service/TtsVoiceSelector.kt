@@ -1,5 +1,7 @@
 package com.example.teslacam.service
 
+import java.util.concurrent.atomic.AtomicInteger
+
 /**
  * v1.2.2: TTS 엔진·한국어 음성 선택과 말하기 속도/피치 범위를 다루는 순수 Kotlin 로직
  * (Android 의존 없음 — JVM 단위 테스트 대상).
@@ -126,4 +128,106 @@ data class TtsSettings(
         voiceName = voiceName.trim(),
         enginePreference = enginePreference.trim()
     )
+}
+
+/**
+ * v1.2.3: 엔진 음성 목록에서 **한국어를 먼저 거른 뒤** 후보로 바꾸는 순수 로직.
+ *
+ * Google TTS는 음성이 수백 개라 비한국어까지 전부 변환하지 않고, 엔진 Binder IPC인
+ * `defaultVoice` 조회는 한국어 음성이 있을 때 **딱 한 번만** 호출한다.
+ */
+object TtsVoiceCatalog {
+    const val KOREAN_LANGUAGE = "ko"
+
+    /** Android `Voice`에서 읽어 온 음성 메타데이터(IPC 없음). */
+    data class VoiceInfo(
+        val name: String,
+        val language: String,
+        val country: String = "",
+        val quality: Int = TtsVoiceSelector.QUALITY_NORMAL,
+        val requiresNetwork: Boolean = false
+    ) {
+        val isKorean: Boolean get() = language.equals(KOREAN_LANGUAGE, ignoreCase = true)
+    }
+
+    /**
+     * 한국어 음성만 먼저 걸러 [TtsVoiceSelector.VoiceCandidate]로 변환한다.
+     * [defaultVoiceNameProvider]는 한국어 음성이 하나 이상 있을 때 정확히 한 번만 호출한다.
+     */
+    fun koreanCandidates(
+        voices: List<VoiceInfo>,
+        defaultVoiceNameProvider: () -> String?
+    ): List<TtsVoiceSelector.VoiceCandidate> {
+        val korean = voices.filter { it.isKorean }
+        if (korean.isEmpty()) return emptyList()
+        val defaultName = defaultVoiceNameProvider()
+        return korean.map { info ->
+            TtsVoiceSelector.VoiceCandidate(
+                name = info.name,
+                language = info.language,
+                country = info.country,
+                quality = info.quality,
+                requiresNetwork = info.requiresNetwork,
+                isDefault = !defaultName.isNullOrEmpty() && defaultName == info.name
+            )
+        }
+    }
+
+    /** 화면 목록·선택용 정렬(선호 점수 높은 순). */
+    fun sortedForDisplay(
+        candidates: List<TtsVoiceSelector.VoiceCandidate>,
+        networkAvailable: Boolean
+    ): List<TtsVoiceSelector.VoiceCandidate> =
+        candidates.sortedWith(
+            compareByDescending<TtsVoiceSelector.VoiceCandidate> { TtsVoiceSelector.score(it, networkAvailable) }
+                .thenByDescending { it.quality }
+                .thenBy { it.name }
+        )
+
+    /**
+     * `setVoice` 실패 시 폴백용: 네트워크 음성을 뺀 로컬 한국어 음성 중 가장 점수가 높은 것.
+     * [excludedName]은 방금 실패한 음성(같은 음성을 다시 시도하지 않도록).
+     */
+    fun pickBestLocal(
+        candidates: List<TtsVoiceSelector.VoiceCandidate>,
+        excludedName: String? = null
+    ): TtsVoiceSelector.VoiceCandidate? =
+        candidates
+            .filter { !it.isNetworkVoice && it.name != excludedName }
+            .map { it to TtsVoiceSelector.score(it, networkAvailable = false) }
+            .filter { it.second >= 0 }
+            .sortedWith(
+                compareByDescending<Pair<TtsVoiceSelector.VoiceCandidate, Int>> { it.second }
+                    .thenByDescending { it.first.quality }
+                    .thenBy { it.first.name }
+            )
+            .firstOrNull()
+            ?.first
+}
+
+/** v1.2.3: 설정 변경 종류 — 속도·피치만 바뀌면 음성 목록(engine.voices)을 다시 읽지 않는다. */
+enum class TtsSettingsChange { NONE, TUNING_ONLY, VOICE_RESELECT, ENGINE_REINIT }
+
+object TtsSettingsDiff {
+    /** [previous]·[next]는 clamped 상태여야 한다. */
+    fun classify(previous: TtsSettings, next: TtsSettings): TtsSettingsChange {
+        if (previous.enginePreference != next.enginePreference) return TtsSettingsChange.ENGINE_REINIT
+        if (previous.voiceName != next.voiceName) return TtsSettingsChange.VOICE_RESELECT
+        if (previous.speechRate != next.speechRate || previous.pitch != next.pitch) return TtsSettingsChange.TUNING_ONLY
+        return TtsSettingsChange.NONE
+    }
+}
+
+/**
+ * v1.2.3: TTS 엔진 세대 번호. 엔진을 새로 만들 때마다 [next]로 증가하며,
+ * 이전 세대의 늦게 도착한 `onInit` 콜백은 [isCurrent]가 false라 무시된다.
+ */
+class TtsEngineGeneration {
+    private val counter = AtomicInteger(0)
+
+    val current: Int get() = counter.get()
+
+    fun next(): Int = counter.incrementAndGet()
+
+    fun isCurrent(generation: Int): Boolean = generation == counter.get()
 }

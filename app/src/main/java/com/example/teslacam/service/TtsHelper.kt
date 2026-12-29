@@ -15,6 +15,9 @@ import android.util.Log
 import com.example.teslacam.data.AppPreferences
 import java.util.Locale
 import java.util.UUID
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.RejectedExecutionException
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** v1.2.1: TTS 준비·발화·오류 상태를 화면으로 전달하는 리스너(모두 기본 no-op). */
@@ -44,6 +47,17 @@ interface TtsListener {
  *   네트워크가 없으면 네트워크 음성을 제외해 로컬 음성으로 안전하게 폴백한다.
  * - 말하기 속도(기본 0.96)와 피치(기본 1.00)를 설정값으로 적용한다.
  * - 발화 직전 [TtsTextPreprocessor]로 단위(`km`, `%`, `°C`)와 문장부호 호흡을 다듬는다.
+ *
+ * v1.2.3 변경(음성 미리듣기 앱 멈춤 수정):
+ * - **원인**: `toCandidate()`가 음성 하나마다 `engine.defaultVoice` Binder IPC를 반복 호출했고
+ *   (Google TTS는 음성이 수백 개), 그 변환·`setVoice`·`engine.voices`·`old.shutdown()`이 모두
+ *   메인 스레드에서 실행돼 앱이 멈췄다.
+ * - 음성 목록 조회·한국어 필터·`setVoice`·`setSpeechRate/Pitch`·엔진 종료·생성을 **단일 작업 스레드**로 옮겼다.
+ * - `defaultVoice`는 한국어 음성이 있을 때 **딱 한 번만** 조회하고, 비한국어 음성은 변환 전에 먼저 버린다.
+ * - 엔진 세대 번호([TtsEngineGeneration])로 이전 엔진의 늦은 `onInit` 콜백을 무시한다.
+ * - 속도·피치만 바뀌면 음성 재선택 없이 `setSpeechRate`·`setPitch`만 적용한다([TtsSettingsDiff]).
+ * - `setVoice` 실패·예외 시 로컬 한국어 음성으로 즉시 폴백한다.
+ * - 음성 목록은 [loadKoreanVoices]로 비동기 조회한다(메인 스레드에서 `engine.voices`를 읽지 않음).
  */
 class TtsHelper(
     context: Context,
@@ -96,6 +110,14 @@ class TtsHelper(
 
     private val hasFocus = AtomicBoolean(false)
 
+    /** v1.2.3: 엔진 세대 번호. 재초기화할 때마다 증가해 이전 엔진의 늦은 콜백을 무시한다. */
+    private val engineGeneration = TtsEngineGeneration()
+
+    /** v1.2.3: TTS 엔진 Binder IPC를 메인 스레드 대신 순서대로 처리하는 단일 작업 스레드. */
+    private val worker: ExecutorService = Executors.newSingleThreadExecutor { runnable ->
+        Thread(runnable, "MyTeslaTts").apply { isDaemon = true }
+    }
+
     /** 음성 엔진이 초기화돼 발화할 수 있는 상태인지. */
     val isReady: Boolean get() = ready && !released
 
@@ -114,59 +136,95 @@ class TtsHelper(
         }
 
     init {
-        initEngine()
+        val generation = engineGeneration.next()
+        runOnWorker { createEngine(generation) }
     }
 
-    private fun initEngine() {
+    /** 작업 스레드에 작업을 넣는다. 종료된 뒤 들어온 작업은 조용히 버린다. */
+    private fun runOnWorker(task: () -> Unit) {
+        try {
+            worker.execute {
+                try {
+                    task()
+                } catch (e: Exception) {
+                    Log.w(TAG, "TTS 작업 실패: ${e.javaClass.simpleName}", e)
+                }
+            }
+        } catch (e: RejectedExecutionException) {
+            Log.w(TAG, "TTS 작업 거부(이미 종료됨)")
+        }
+    }
+
+    /** 반드시 작업 스레드에서 호출한다. */
+    private fun createEngine(generation: Int) {
+        if (released || !engineGeneration.isCurrent(generation)) return
         val enginePackage = TtsEnginePolicy.resolveEnginePackage(settings.enginePreference, installedTtsEngines())
-        val callback = TextToSpeech.OnInitListener { status -> onEngineInit(status) }
-        tts = try {
+        val callback = TextToSpeech.OnInitListener { status -> onEngineInit(generation, status) }
+        val engine = try {
             if (enginePackage != null) {
                 Log.i(TAG, "TTS 엔진 선택: $enginePackage")
                 TextToSpeech(appContext, callback, enginePackage)
             } else {
+                Log.i(TAG, "TTS 엔진 선택: 시스템 기본")
                 TextToSpeech(appContext, callback)
             }
         } catch (e: Exception) {
             Log.w(TAG, "TextToSpeech 생성 실패: ${e.javaClass.simpleName}", e)
-            initFailed = true
-            listener?.onTtsError(TtsFeedback.ENGINE_INIT_FAILED)
-            null
-        }
-    }
-
-    private fun onEngineInit(status: Int) {
-        if (released) {
-            // 이미 shutdown()된 뒤 늦게 도착한 초기화 콜백은 무시한다.
+            if (!released && engineGeneration.isCurrent(generation)) {
+                initFailed = true
+                listener?.onTtsError(TtsFeedback.ENGINE_INIT_FAILED)
+            }
             return
         }
-        if (status == TextToSpeech.SUCCESS) {
-            val engine = tts
-            if (engine != null) {
-                val languageMissing = configureEngine(engine)
-                ready = true
-                initFailed = false
-                if (languageMissing) {
-                    Log.w(TAG, TtsFeedback.LANGUAGE_MISSING)
-                    listener?.onTtsIssue(TtsFeedback.LANGUAGE_MISSING)
-                }
-                listener?.onTtsReady()
-
-                val queued = pendingText
-                pendingText = null
-                if (queued != null) {
-                    speakNow(queued, pendingQueueMode, pendingVolume)
-                }
+        if (released || !engineGeneration.isCurrent(generation)) {
+            // 생성 도중 설정이 바뀌었거나 종료됐으면 이 엔진은 바로 정리한다.
+            try {
+                engine.shutdown()
+            } catch (e: Exception) {
+                Log.w(TAG, "TTS 엔진 정리 실패: ${e.javaClass.simpleName}")
             }
-        } else {
+            return
+        }
+        tts = engine
+    }
+
+    private fun onEngineInit(generation: Int, status: Int) {
+        if (released || !engineGeneration.isCurrent(generation)) {
+            // 이미 종료됐거나 새 엔진으로 교체된 뒤 늦게 도착한 초기화 콜백은 무시한다.
+            return
+        }
+        if (status != TextToSpeech.SUCCESS) {
             ready = false
             initFailed = true
             Log.w(TAG, "TextToSpeech 초기화 실패: $status")
             listener?.onTtsError(TtsFeedback.initFailed(status))
+            return
+        }
+        // v1.2.3: 음성 목록 조회·setVoice 같은 Binder IPC가 메인 스레드를 막지 않도록 작업 스레드에서 설정한다.
+        runOnWorker {
+            if (released || !engineGeneration.isCurrent(generation)) return@runOnWorker
+            val engine = tts ?: return@runOnWorker
+            val languageMissing = configureEngine(engine)
+            if (released || !engineGeneration.isCurrent(generation)) return@runOnWorker
+            ready = true
+            initFailed = false
+            if (languageMissing) {
+                Log.w(TAG, TtsFeedback.LANGUAGE_MISSING)
+                listener?.onTtsIssue(TtsFeedback.LANGUAGE_MISSING)
+            }
+            listener?.onTtsReady()
+
+            val queued = pendingText
+            pendingText = null
+            if (queued != null) {
+                val utteranceId = newUtteranceId()
+                activeUtteranceId = utteranceId
+                speakNow(engine, queued, pendingQueueMode, pendingVolume, utteranceId)
+            }
         }
     }
 
-    /** 엔진 설정. 한국어 데이터가 없어 기본 언어로 대체했으면 true. */
+    /** 엔진 설정(작업 스레드 전용). 한국어 데이터가 없어 기본 언어로 대체했으면 true. */
     private fun configureEngine(engine: TextToSpeech): Boolean {
         engine.setAudioAttributes(audioAttributes)
         val languageMissing = applyVoiceAndTuning(engine)
@@ -195,13 +253,18 @@ class TtsHelper(
         return languageMissing
     }
 
-    /**
-     * 속도·피치를 적용하고 한국어 음성 중 가장 자연스러운 음성을 고른다.
-     * 한국어 데이터가 없어 기본 언어로 대체했으면 true.
-     */
-    private fun applyVoiceAndTuning(engine: TextToSpeech): Boolean {
+    /** 말하기 속도·피치만 적용한다(음성 목록 IPC 없음). 작업 스레드 전용. */
+    private fun applyTuning(engine: TextToSpeech) {
         engine.setSpeechRate(TtsVoiceSelector.clampRate(settings.speechRate))
         engine.setPitch(TtsVoiceSelector.clampPitch(settings.pitch))
+    }
+
+    /**
+     * 속도·피치를 적용하고 한국어 음성 중 가장 자연스러운 음성을 고른다.
+     * 한국어 데이터가 없어 기본 언어로 대체했으면 true. 작업 스레드 전용.
+     */
+    private fun applyVoiceAndTuning(engine: TextToSpeech): Boolean {
+        applyTuning(engine)
 
         val koreanResult = engine.setLanguage(Locale.KOREAN)
         val languageMissing = koreanResult == TextToSpeech.LANG_MISSING_DATA ||
@@ -211,84 +274,156 @@ class TtsHelper(
         }
 
         try {
-            val nativeVoices = engine.voices
-            if (nativeVoices != null && nativeVoices.isNotEmpty()) {
-                val candidates = nativeVoices.map { toCandidate(it, engine) }
-                val chosen = TtsVoiceSelector.pickPreferred(
-                    voices = candidates,
-                    preferredName = settings.voiceName,
-                    networkAvailable = isNetworkAvailable()
-                )
-                if (chosen != null) {
-                    val native = nativeVoices.firstOrNull { it.name == chosen.name }
-                    if (native != null) {
-                        val result = engine.setVoice(native)
-                        if (result == TextToSpeech.ERROR) {
-                            Log.w(TAG, "TTS 음성 설정 실패: ${chosen.name}")
-                        }
-                    }
-                }
-            }
+            applySelectedKoreanVoice(engine)
         } catch (e: Exception) {
             Log.w(TAG, "TTS 음성 선택 실패(기본 한국어 음성 유지): ${e.javaClass.simpleName}")
         }
         return languageMissing
     }
 
-    private fun toCandidate(voice: Voice, engine: TextToSpeech): TtsVoiceSelector.VoiceCandidate {
-        val defaultName = runCatching { engine.defaultVoice?.name }.getOrNull()
+    /**
+     * v1.2.3: 엔진 음성 목록을 한 번만 읽어 한국어만 먼저 추린 뒤 고른다.
+     * `engine.defaultVoice` 조회는 한국어 음성이 있을 때 딱 한 번만 한다.
+     */
+    private fun applySelectedKoreanVoice(engine: TextToSpeech) {
+        val nativeVoices = engine.voices ?: return
+        if (nativeVoices.isEmpty()) return
+        val koreanNatives = nativeVoices.filter { isKoreanVoice(it) }
+        if (koreanNatives.isEmpty()) return
+        val candidates = TtsVoiceCatalog.koreanCandidates(
+            voices = koreanNatives.map { toInfo(it) },
+            defaultVoiceNameProvider = { runCatching { engine.defaultVoice?.name }.getOrNull() }
+        )
+        val chosen = TtsVoiceSelector.pickPreferred(candidates, settings.voiceName, isNetworkAvailable()) ?: return
+        val native = koreanNatives.firstOrNull { it.name == chosen.name } ?: return
+        val result = try {
+            engine.setVoice(native)
+        } catch (e: Exception) {
+            Log.w(TAG, "TTS setVoice 예외: ${e.javaClass.simpleName}")
+            TextToSpeech.ERROR
+        }
+        if (result == TextToSpeech.ERROR) {
+            Log.w(TAG, "TTS 음성 설정 실패: ${chosen.name}")
+            // v1.2.3: 네트워크 음성 선택 실패·지연 시 로컬 한국어 음성으로 즉시 폴백한다.
+            fallbackToLocalKoreanVoice(engine, koreanNatives, candidates, chosen.name)
+        }
+    }
+
+    private fun fallbackToLocalKoreanVoice(
+        engine: TextToSpeech,
+        koreanNatives: List<Voice>,
+        candidates: List<TtsVoiceSelector.VoiceCandidate>,
+        failedName: String
+    ) {
+        val local = TtsVoiceCatalog.pickBestLocal(candidates, excludedName = failedName) ?: return
+        val native = koreanNatives.firstOrNull { it.name == local.name } ?: return
+        try {
+            val fallbackResult = engine.setVoice(native)
+            if (fallbackResult == TextToSpeech.ERROR) {
+                Log.w(TAG, "TTS 로컬 음성 폴백 실패: ${local.name}")
+            } else {
+                Log.i(TAG, "TTS 로컬 음성 폴백: ${local.name}")
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "TTS 로컬 음성 폴백 예외: ${e.javaClass.simpleName}")
+        }
+    }
+
+    private fun isKoreanVoice(voice: Voice): Boolean = toInfo(voice).isKorean
+
+    /** Android Voice → 순수 메타데이터(IPC 없음). */
+    private fun toInfo(voice: Voice): TtsVoiceCatalog.VoiceInfo {
         val locale = voice.locale
-        return TtsVoiceSelector.VoiceCandidate(
+        return TtsVoiceCatalog.VoiceInfo(
             name = voice.name.orEmpty(),
             language = locale?.language.orEmpty(),
             country = locale?.country.orEmpty(),
             quality = voice.quality,
-            requiresNetwork = voice.isNetworkConnectionRequired,
-            isDefault = !defaultName.isNullOrEmpty() && defaultName == voice.name
+            requiresNetwork = voice.isNetworkConnectionRequired
         )
     }
 
-    /** 지금 엔진에서 쓸 수 있는 한국어 음성 목록(선호 점수 높은 순). 엔진 준비 전이면 빈 목록. */
-    fun koreanVoices(): List<TtsVoiceSelector.VoiceCandidate> {
+    /**
+     * v1.2.3: 지금 엔진에서 쓸 수 있는 한국어 음성 목록(선호 점수 높은 순)을 **작업 스레드에서** 읽어
+     * [onResult]로 넘긴다. 콜백은 작업 스레드에서 호출되므로 UI 갱신은 호출자가 메인 스레드로 옮긴다.
+     */
+    fun loadKoreanVoices(onResult: (List<TtsVoiceSelector.VoiceCandidate>) -> Unit) {
+        if (released || !ready) {
+            onResult(emptyList())
+            return
+        }
+        runOnWorker {
+            if (released || !ready) {
+                onResult(emptyList())
+                return@runOnWorker
+            }
+            onResult(koreanVoicesNow())
+        }
+    }
+
+    /** 작업 스레드 전용. */
+    private fun koreanVoicesNow(): List<TtsVoiceSelector.VoiceCandidate> {
         val engine = tts ?: return emptyList()
-        if (!ready) return emptyList()
-        val online = isNetworkAvailable()
         return try {
-            engine.voices?.map { toCandidate(it, engine) }.orEmpty()
-                .filter { it.isKorean }
-                .sortedWith(
-                    compareByDescending<TtsVoiceSelector.VoiceCandidate> { TtsVoiceSelector.score(it, online) }
-                        .thenByDescending { it.quality }
-                        .thenBy { it.name }
-                )
+            val nativeVoices = engine.voices ?: return emptyList()
+            val koreanNatives = nativeVoices.filter { isKoreanVoice(it) }
+            val candidates = TtsVoiceCatalog.koreanCandidates(
+                voices = koreanNatives.map { toInfo(it) },
+                defaultVoiceNameProvider = { runCatching { engine.defaultVoice?.name }.getOrNull() }
+            )
+            TtsVoiceCatalog.sortedForDisplay(candidates, isNetworkAvailable())
         } catch (e: Exception) {
             Log.w(TAG, "TTS 음성 목록 조회 실패: ${e.javaClass.simpleName}")
             emptyList()
         }
     }
 
-    /** 설정 화면에서 바꾼 속도·피치·음성·엔진을 즉시 반영한다. */
+    /**
+     * 설정 화면에서 바꾼 속도·피치·음성·엔진을 반영한다.
+     * v1.2.3: 실제 변경분만 작업 스레드에서 적용한다. 속도·피치만 바뀌면 음성 목록을 다시 읽지 않는다.
+     */
     fun updateSettings(newSettings: TtsSettings) {
         val safe = newSettings.clamped()
-        val engineChanged = safe.enginePreference != settings.enginePreference
+        val previous = settings
         settings = safe
         if (released) return
-        if (engineChanged) {
-            val old = tts
-            ready = false
-            initFailed = false
+        when (TtsSettingsDiff.classify(previous, safe)) {
+            TtsSettingsChange.NONE -> Unit
+            TtsSettingsChange.TUNING_ONLY -> runOnWorker {
+                if (released) return@runOnWorker
+                val engine = tts ?: return@runOnWorker
+                if (!ready) return@runOnWorker
+                applyTuning(engine)
+            }
+            TtsSettingsChange.VOICE_RESELECT -> runOnWorker {
+                if (released) return@runOnWorker
+                val engine = tts ?: return@runOnWorker
+                if (!ready) return@runOnWorker
+                applyVoiceAndTuning(engine)
+            }
+            TtsSettingsChange.ENGINE_REINIT -> reinitEngine()
+        }
+    }
+
+    /**
+     * 엔진 교체. 세대 번호를 먼저 올려 이전 엔진의 늦은 콜백을 무효화하고,
+     * 이전 엔진 종료(`shutdown`)와 새 엔진 생성은 작업 스레드에서 한다.
+     */
+    private fun reinitEngine() {
+        val generation = engineGeneration.next()
+        ready = false
+        initFailed = false
+        val old = tts
+        tts = null
+        runOnWorker {
+            if (released) return@runOnWorker
             try {
                 old?.shutdown()
             } catch (e: Exception) {
                 Log.w(TAG, "TTS 엔진 재초기화 중 종료 실패: ${e.javaClass.simpleName}")
             }
-            tts = null
-            initEngine()
-            return
-        }
-        val engine = tts
-        if (ready && engine != null) {
-            applyVoiceAndTuning(engine)
+            if (released || !engineGeneration.isCurrent(generation)) return@runOnWorker
+            createEngine(generation)
         }
     }
 
@@ -299,7 +434,7 @@ class TtsHelper(
      * @param queueIfNotReady TTS 엔진이 아직 초기화되지 않았을 때 문장을 보관했다가
      *                        준비되면 읽을지 여부. 서비스는 false(다음 위치 업데이트에서 다시 시도),
      *                        화면의 브리핑 버튼은 true를 사용한다.
-     * @return 이번 호출에서 실제로 발화를 요청했으면 true.
+     * @return 이번 호출에서 발화를 요청(또는 준비 후 발화 대기)했으면 true.
      */
     fun speak(
         text: String,
@@ -327,14 +462,49 @@ class TtsHelper(
             }
             return false
         }
-        return speakNow(text, queueMode, clampedVolume)
+        return enqueueSpeak(text, queueMode, clampedVolume)
     }
 
-    private fun speakNow(text: String, queueMode: Int, volume: Float): Boolean {
-        val engine = tts ?: run {
-            listener?.onTtsError(TtsFeedback.ENGINE_INIT_FAILED)
-            return false
+    /** v1.2.3: 발화도 작업 스레드 큐에 넣어 설정 적용(setVoice·setSpeechRate) 뒤에 순서대로 실행한다. */
+    private fun enqueueSpeak(text: String, queueMode: Int, volume: Float): Boolean {
+        val utteranceId = newUtteranceId()
+        activeUtteranceId = utteranceId
+        runOnWorker {
+            if (released) {
+                finishUtterance(utteranceId)
+                return@runOnWorker
+            }
+            val engine = tts
+            if (engine == null || !ready) {
+                // 그 사이 엔진이 재초기화됨 → 준비되면 읽도록 대기에 넣는다.
+                if (activeUtteranceId == utteranceId) activeUtteranceId = null
+                if (!initFailed) {
+                    pendingText = text
+                    pendingQueueMode = queueMode
+                    pendingVolume = volume
+                    listener?.onTtsQueued()
+                } else {
+                    listener?.onTtsError(TtsFeedback.NOT_READY)
+                }
+                return@runOnWorker
+            }
+            speakNow(engine, text, queueMode, volume, utteranceId)
         }
+        return true
+    }
+
+    private fun newUtteranceId(): String = "mytesla_${UUID.randomUUID()}"
+
+    /** 작업 스레드 전용. */
+    private fun speakNow(
+        engine: TextToSpeech,
+        text: String,
+        queueMode: Int,
+        volume: Float,
+        utteranceId: String
+    ): Boolean {
+        // 더 새로운 발화 요청이 이미 들어와 있으면 그 ID를 유지한다(연타 시 최신 요청 우선).
+        if (activeUtteranceId == null) activeUtteranceId = utteranceId
 
         // v1.2.1: 포커스가 거절돼도 발화는 계속한다(무음으로 조용히 끝나지 않게).
         if (!hasFocus.get()) {
@@ -351,17 +521,20 @@ class TtsHelper(
             }
         }
 
-        val utteranceId = "mytesla_${UUID.randomUUID()}"
-        activeUtteranceId = utteranceId
         // 시스템 미디어 볼륨은 건드리지 않고 이 발화에만 KEY_PARAM_VOLUME 비율을 적용한다.
         val params = Bundle().apply {
             putFloat(TextToSpeech.Engine.KEY_PARAM_VOLUME, volume.coerceIn(0f, 1f))
         }
         // v1.2.2: 화면 표시용 원본은 그대로 두고, 엔진에 넘기는 문장만 호흡 좋게 다듬는다.
         val spokenText = TtsTextPreprocessor.prepare(text)
-        val result = engine.speak(spokenText, queueMode, params, utteranceId)
+        val result = try {
+            engine.speak(spokenText, queueMode, params, utteranceId)
+        } catch (e: Exception) {
+            Log.w(TAG, "TextToSpeech.speak 예외: ${e.javaClass.simpleName}")
+            TextToSpeech.ERROR
+        }
         if (result != TextToSpeech.SUCCESS) {
-            activeUtteranceId = null
+            if (activeUtteranceId == utteranceId) activeUtteranceId = null
             abandonFocusIfHeld()
             Log.w(TAG, "TextToSpeech.speak 실패: $result")
             listener?.onTtsError(TtsFeedback.speakRejected(result))
@@ -410,16 +583,33 @@ class TtsHelper(
         }
     }
 
-    /** 서비스/화면 종료 시 반드시 호출한다. */
+    /** 서비스/화면 종료 시 반드시 호출한다. 엔진 종료도 작업 스레드에서 처리한다. */
     fun shutdown() {
         released = true
+        engineGeneration.next()
         ready = false
         pendingText = null
         activeUtteranceId = null
         abandonFocusIfHeld()
-        tts?.stop()
-        tts?.shutdown()
+        val old = tts
         tts = null
+        runOnWorker {
+            try {
+                old?.stop()
+            } catch (e: Exception) {
+                Log.w(TAG, "TTS stop 실패: ${e.javaClass.simpleName}")
+            }
+            try {
+                old?.shutdown()
+            } catch (e: Exception) {
+                Log.w(TAG, "TTS shutdown 실패: ${e.javaClass.simpleName}")
+            }
+        }
+        try {
+            worker.shutdown()
+        } catch (e: Exception) {
+            Log.w(TAG, "TTS 작업 스레드 종료 실패: ${e.javaClass.simpleName}")
+        }
     }
 
     companion object {

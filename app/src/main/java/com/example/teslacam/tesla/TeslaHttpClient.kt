@@ -1,10 +1,12 @@
 package com.example.teslacam.tesla
 
+import com.example.teslacam.tesla.vcp.VcpHttpResponse
 import org.json.JSONObject
 import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 import java.net.URLEncoder
+import java.util.Base64
 import java.util.Locale
 
 /** Tesla Fleet API 호출 실패를 나타내는 예외. 비밀값은 메시지에 넣지 않는다. */
@@ -214,6 +216,53 @@ class TeslaHttpClient(
     }
 
     // ---------------------------------------------------------------------
+    // v1.2.0 온디바이스 서명 명령 (signed_command)
+    // ---------------------------------------------------------------------
+
+    /**
+     * 직접 서명한 RoutableMessage를 `POST {base}/api/1/vehicles/{vin}/signed_command`로 보낸다.
+     *
+     * 본문은 `{"routable_message": "<base64>"}`(Fleet API 규약), 응답은 HTTP 200과
+     * `{"response": "<base64 RoutableMessage>"}`다. 200이어도 차량이 명령을 거부했을 수 있으므로
+     * 응답 바이트를 그대로 돌려주고 해석은 [com.example.teslacam.tesla.vcp.TeslaVcpSessionClient]가 맡는다.
+     * HTTP 401은 토큰 갱신 재시도를 위해 [TeslaApiException]으로 던진다.
+     */
+    fun sendSignedCommand(
+        baseUrl: String,
+        accessToken: String,
+        vin: String,
+        routableMessage: ByteArray
+    ): VcpHttpResponse {
+        val body = JSONObject()
+            .put("routable_message", Base64.getEncoder().encodeToString(routableMessage))
+            .toString()
+        val response = execute(
+            method = "POST",
+            url = "${baseUrl.trimEnd('/')}/api/1/vehicles/$vin/signed_command",
+            headers = authHeaders(accessToken) + ("Content-Type" to "application/json"),
+            body = body.toByteArray(Charsets.UTF_8)
+        )
+        if (response.code == 401) {
+            throw TeslaApiException(
+                "인증 실패(HTTP 401): access token이 만료되었거나 권한이 없습니다.",
+                response.code,
+                "unauthorized"
+            )
+        }
+        if (response.code !in 200..299) {
+            return VcpHttpResponse(response.code, null, response.body)
+        }
+        val decoded = try {
+            val encoded = JSONObject(response.body).optString("response", "")
+            if (encoded.isBlank()) return VcpHttpResponse(response.code, null, response.body)
+            Base64.getDecoder().decode(encoded)
+        } catch (e: Exception) {
+            return VcpHttpResponse(response.code, null, response.body)
+        }
+        return VcpHttpResponse(response.code, decoded, null)
+    }
+
+    // ---------------------------------------------------------------------
     // HTTP 공통
     // ---------------------------------------------------------------------
 
@@ -280,7 +329,7 @@ class TeslaHttpClient(
     }
 
     companion object {
-        const val USER_AGENT = "MyTesla/1.1.1"
+        const val USER_AGENT = "MyTesla/1.2.0"
         const val TOKEN_URL = "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"
 
         /**

@@ -113,5 +113,8 @@ class TeslaSecureStore(context: Context) {
         const val KEY_CLIENT_SECRET = "tesla_client_secret"
         const val KEY_REFRESH_TOKEN = "tesla_refresh_token"
         const val KEY_ACCESS_TOKEN = "tesla_access_token"
+
+        /** v1.2.0: 차량에 등록한 가상 키의 EC P-256 개인키 PEM. 다른 비밀값과 똑같이 AES-GCM으로 암호화 저장한다. */
+        const val KEY_VEHICLE_PRIVATE_KEY_PEM = "tesla_vehicle_private_key_pem"
     }
 }

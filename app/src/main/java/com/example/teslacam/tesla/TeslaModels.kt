@@ -23,7 +23,8 @@ enum class TeslaRegion(val key: String, val label: String, val apiBaseUrl: Strin
  *
  * - [fixedBody]: `set_temps`처럼 동적으로 만드는 본문이 아니면 그대로 보내는 JSON 본문.
  * - [requiresProxy]: 서명된 차량 명령 프로토콜(Vehicle Command Protocol)이 필요한 명령.
- *   `actuate_trunk`·`door_unlock`은 프록시 URL(tesla-http-proxy 등)이 없으면 보낼 수 없다.
+ *   v1.2.0부터는 프록시 URL이 있으면 프록시로, 없으면 저장된 가상 키 개인키(PEM)로
+ *   휴대폰 안에서 직접 서명(`/signed_command`)해 보낸다. 둘 다 없으면 보낼 수 없다.
  */
 enum class TeslaCommand(
     val apiName: String,

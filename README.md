@@ -1,4 +1,4 @@
-# 마이테슬라 (MyTesla) v1.1.1
+# 마이테슬라 (MyTesla) v1.2.0
 
 테슬라 차량(모델 Y 등)을 쓰는 운전자를 위한 **개인용 안드로이드 동반 앱**입니다.
 차량 블루투스에 탑승하면 알림이 자동으로 켜지고, 출발 순간에만 실시간으로
@@ -6,7 +6,7 @@
 하차하면 알림이 꺼지면서 **정확한 주차 위치**를 저장합니다.
 
 - 패키지명: `com.example.teslacam` (기존 설치본 위 덮어쓰기 설치로 저장된 API 키·토큰 보존)
-- 버전: `versionName "1.1.1"`, `versionCode 13` (minSdk 26 / targetSdk 35)
+- 버전: `versionName "1.2.0"`, `versionCode 14` (minSdk 26 / targetSdk 35)
 - 저장소: `https://github.com/vaiosnack/My-Tesla` (`main`)
 
 ---
@@ -53,12 +53,18 @@
 - 그 아래 **`테슬라 API 설정`** → 별도 팝업 다이얼로그
 
 ### ④ 테슬라 API 설정 (별도 팝업 다이얼로그)
-- 리전(한국/북미 · 유럽 · 중국), Client ID, Client Secret, Refresh Token, 차량 VIN, 프록시 URL(선택)
+- 리전(한국/북미 · 유럽 · 중국), Client ID, Client Secret, Refresh Token, 차량 VIN,
+  **가상 키 개인키(PEM)**(선택, v1.2.0), 프록시 URL(선택)
+- **가상 키 개인키(PEM)**: 차량에 등록한 가상 키의 EC P-256 개인키를 붙여넣거나 **`PEM 파일 선택`**(SAF)으로 불러옵니다.
+  - PKCS#8(`-----BEGIN PRIVATE KEY-----`)·SEC1(`-----BEGIN EC PRIVATE KEY-----`) 둘 다 지원하며, EC P-256(prime256v1)만 받습니다.
+  - 저장 전에 해석·공개키 일치까지 검증하고, 실패하면 이유를 칸 아래에 표시하며 아무것도 저장하지 않습니다.
+  - 저장된 뒤에는 다른 비밀값처럼 `•••••••••• (저장됨)` 안내만 보이고, 칸을 비운 채 다른 값만 저장해도 기존 PEM을 덮어쓰지 않습니다.
+  - 입력칸 아래 상태 줄: **`직접 서명 사용 가능`**(PEM 저장됨) / `프록시 사용`(프록시 URL 우선) / `서명 설정 필요`.
 - 다시 열면 저장된 리전·Client ID·VIN·프록시를 그대로 채우고, 비밀값이 저장돼 있으면 `•••••••••• (저장됨)` 안내만 보여 줍니다.
   비밀값 칸을 비워 두고 다른 칸만 저장해도 저장된 비밀값을 덮어쓰지 않습니다(새 값을 입력했을 때만 교체).
 - 상태 배지: `연결됨 (값 자동 유지)`(연결 테스트 성공) / `저장됨 (연결 테스트 전)` / `미설정` / `오류` — 열자마자 빨간 오류를 띄우지 않습니다.
 - 하단 버튼: `연결 테스트` / `저장`, 우상단 `X` 닫기
-- Client Secret · Refresh Token · Access Token은 `TeslaSecureStore`(Android Keystore AES-GCM)에만 암호화 저장하며
+- Client Secret · Refresh Token · Access Token · **가상 키 개인키 PEM**은 `TeslaSecureStore`(Android Keystore AES-GCM)에만 암호화 저장하며
   평문·백업·로그에 남기지 않습니다. 기존 키 이름을 그대로 써서 이전 설치본의 저장값이 유지됩니다.
 
 ### ⑤ 운전 간편 화면 (`SimpleDriveActivity`, 다크 테마)
@@ -119,8 +125,40 @@
 - **백그라운드 주기 조회는 절대 차량을 깨우지 않습니다**(`wakeIfAsleep = false`).
 - `트렁크 열기/닫기`, `프렁크 열기`는 보내기 전에 현재 상태를 확인해 이미 원하는 상태면 명령을 보내지 않고 `이미 열려 있어요`/`이미 닫혀 있어요`를 안내합니다(뒤집힘 방지).
 - Fleet API 본문: `actuate_trunk` `{"which_trunk":"rear"|"front"}`, `door_unlock` `{}`.
-- `actuate_trunk`·`door_unlock`은 서명된 차량 명령이 필요해 **프록시 URL**(https, tesla-http-proxy 등)이 없으면 `프록시 URL 설정이 필요해요`로 안내하고 보내지 않습니다.
+- `actuate_trunk`·`door_unlock`은 서명된 차량 명령이 필요합니다. v1.2.0부터는
+  ① 프록시 URL이 있으면 프록시 ② 없으면 저장된 **가상 키 개인키(PEM)**로 휴대폰에서 직접 서명 ③ 둘 다 없으면
+  `가상 키 개인키(PEM) 또는 프록시 URL 설정이 필요해요`로 안내하고 보내지 않습니다.
 - 진행 상태: `명령 준비 중…` → `차량 깨우는 중…` → `명령 실행 중…` → `완료`(또는 오류 문구)
+- `auto_conditioning_start` 등 공조 명령은 기존처럼 Fleet API REST로 보냅니다.
+
+### 4-1. 온디바이스 직접 서명 — Vehicle Command Protocol (v1.2.0)
+
+프록시 서버·Mac mini 없이 **휴대폰 안에서 테슬라 Vehicle Command Protocol(VCP) 세션을 맺고 명령을 서명**해
+`POST /api/1/vehicles/{vin}/signed_command`로 보냅니다. `tesla/vcp/`의 순수 Kotlin 구현(외부 protobuf 런타임 없음)이며
+공식 오픈소스 `github.com/teslamotors/vehicle-command`(pkg/protocol, internal/authentication, connector/inet)의 Fleet API 경로를 그대로 따릅니다.
+
+- **키**: 설정에 저장한 EC P-256 개인키 PEM에서 비압축 공개키(`0x04‖X‖Y`)를 유도합니다. PEM은 `TeslaSecureStore`에만 암호화 저장되고
+  APK·저장소·로그에 남지 않습니다.
+- **핸드셰이크**: `SessionInfoRequest`(도메인 `DOMAIN_VEHICLE_SECURITY`)를 `/signed_command`로 보내 `SessionInfo`(counter·publicKey·epoch·clock_time·flags)와
+  `session_info_tag`를 받고, `HMAC-SHA256(HMAC-SHA256(K,"session info"), 메타데이터‖SessionInfo)`로 응답을 검증합니다.
+  키 합의는 ECDH P-256 → `K = SHA1(X)[:16]`.
+- **명령 서명**: `BUILD` 시 명령마다 반증 카운터 +1, `expires_at = (now + 10초 − timeZero)`(초)으로 메타데이터(TLV: signature type·domain·VIN·epoch·expires_at·counter·flags)를 만들고
+  - 도메인에 detached 플래그가 없으면(이 차량 VCSEC 세션 flags=0) **HMAC-SHA256** (`K' = HMAC-SHA256(K, "authenticated command")`, tag = HMAC(K', metadata‖payload)) → `HMAC_Personalized_data`
+  - detached 플래그가 있으면 명령 종류는 평문 prefix로 두고 파라미터만 **AES-128-GCM**(AAD = SHA256(metadata), 12바이트 nonce, 16바이트 tag) → `AES_GCM_Detached_data`
+  을 넣어 `RoutableMessage`를 만듭니다(flags=2 `FLAG_ENCRYPT_RESPONSE`).
+- **VCSEC 명령 매핑**(공식 `tesla-control`과 동일):
+  - `도어 잠금해제` → `UnsignedMessage.RKEAction = RKE_ACTION_UNLOCK(0)`
+  - `트렁크 열기` → `ClosureMoveRequest.rearTrunk = CLOSURE_MOVE_TYPE_MOVE(1)`
+  - `트렁크 닫기` → `ClosureMoveRequest.rearTrunk = CLOSURE_MOVE_TYPE_CLOSE(4)`
+  - `프렁크 열기` → `ClosureMoveRequest.frontTrunk = CLOSURE_MOVE_TYPE_MOVE(1)`
+- **응답 처리**: `signedMessageStatus.signed_message_fault` 확인 → OK면 `AES_GCM_Response_data`가 있을 때 응답 메타데이터(TAG_REQUEST_HASH = `[signature type]‖tag[:16]` 등)로 AES-GCM 복호화 →
+  `FromVCSECMessage`의 `commandStatus`(WAIT=바쁨, ERROR=오류) · `nominalError`(예: 주차 상태 아님)를 한국어 문구로 안내합니다.
+- **재동기화**: `INVALID_SIGNATURE`·`INVALID_TOKEN_OR_COUNTER`·`BAD_PARAMETER`·`INCORRECT_EPOCH`·`TIME_EXPIRED`·`TIME_TO_LIVE_TOO_LONG`(또는 VCSEC 앱 계층 카운터/에포크 오류)이면
+  세션을 버리고 **새 핸드셰이크를 한 뒤 딱 한 번만** 다시 보냅니다.
+- 세션은 프로세스 메모리에 도메인별로 캐시하며(epoch·counter·clock offset), PEM·VIN이 바뀌면 새로 맺습니다.
+- HTTP 408/503(`vehicle unavailable`)은 절전으로 보고 기존 자동 깨우기·재시도 흐름을 탑니다. 401은 토큰 갱신 후 한 번 재시도합니다.
+- 검증: 순수 클라이언트/암호/메시지 로직은 JVM 단위 테스트로, 그리고 독립 Python `cryptography` 벡터와
+  공식 Go `vehicle-command`의 `authentication.Verifier`로 4개 명령의 서명 요청을 교차 검증했습니다(개발 시 일회성 하네스, 저장소 미포함).
 - 상태 조회는 `vehicle_data?endpoints=charge_state;climate_state;vehicle_state;drive_state`로 요청합니다(v1.1.1에서 `location_data` 제거).
   토큰에 `vehicle_location` 스코프가 없어 HTTP 403(`missing scopes vehicle_location`)이 오면 위치 의존 섹션을 뺀 `charge_state;climate_state;vehicle_state`로 한 번 자동 재시도해 배터리·충전·온도·공조·열림·보안·타이어·주행거리·SW는 그대로 표시합니다. 다른 403·오류는 재시도하지 않고 그대로 안내합니다.
 
@@ -188,6 +226,8 @@ app/src/main/java/com/example/teslacam/
               ParkingLocationSelector · ParkingSnapshotHelper · TeslaParkingCheckReceiver
               TeslaAlertEvaluator · TeslaNotifier · TeslaStatusFormatter · ParkingShareFormatter
               TeslaFileStore · TpmsUnitMigrator
+  tesla/vcp/  ProtoWire · TeslaVcpMessages · TeslaVcpCrypto · TeslaVcpSessionClient
+              (프로토콜 버퍼 와이어 · VCP 메시지 · P-256/키 해석/AES-GCM/HMAC · 핸드셰이크·서명 명령 클라이언트)
   ui/         MainActivity · SimpleDriveActivity · ParkingShareLauncher · EdgeToEdgeInsets
   util/       PermissionHelper · BluetoothConnectionChecker/Rules · BluetoothDeviceMatcher
               BluetoothEventDeduplicator

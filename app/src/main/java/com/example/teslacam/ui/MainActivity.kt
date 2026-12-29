@@ -41,6 +41,7 @@ import com.example.teslacam.service.TtsHelper
 import com.example.teslacam.tesla.ApiStatus
 import com.example.teslacam.tesla.ParkingShareFormatter
 import com.example.teslacam.tesla.ParkingSnapshot
+import com.example.teslacam.tesla.SigningStatus
 import com.example.teslacam.tesla.TeslaApiConfig
 import com.example.teslacam.tesla.TeslaApiDraft
 import com.example.teslacam.tesla.TeslaCommand
@@ -54,6 +55,7 @@ import com.example.teslacam.tesla.TeslaSecureStore
 import com.example.teslacam.tesla.TeslaStatusFormatter
 import com.example.teslacam.tesla.TeslaStatusScreenFormatter
 import com.example.teslacam.tesla.TeslaVehicleData
+import com.example.teslacam.tesla.vcp.VcpKeyError
 import com.example.teslacam.util.BluetoothConnectionChecker
 import com.example.teslacam.util.BluetoothDeviceMatcher
 import com.example.teslacam.util.PermissionHelper
@@ -172,6 +174,7 @@ class MainActivity : AppCompatActivity() {
     private var currentVehicleData: TeslaVehicleData? = null
     private var commandBusy = false
     private var refreshingStatus = false
+    private var apiPemEditTarget: TextInputEditText? = null
     private var homePullRefreshing = false
 
     private val statusBackCallback = object : OnBackPressedCallback(false) {
@@ -224,6 +227,26 @@ class MainActivity : AppCompatActivity() {
         ActivityResultContracts.OpenDocument()
     ) { uri ->
         if (uri != null) readBackupFrom(uri)
+    }
+
+    /** v1.2.0: 테슬라 API 설정 팝업의 「PEM 파일 선택」 — 고른 파일 내용을 개인키 입력칸에 채운다. */
+    private val pemPickerLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val target = apiPemEditTarget
+        apiPemEditTarget = null
+        if (uri == null || target == null) return@registerForActivityResult
+        executor.execute {
+            val text = readPemFileText(uri)
+            runOnUi {
+                if (text.isNullOrBlank()) {
+                    Toast.makeText(this, R.string.api_pem_file_read_failed, Toast.LENGTH_SHORT).show()
+                } else {
+                    target.error = null
+                    target.setText(text)
+                }
+            }
+        }
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -979,6 +1002,35 @@ class MainActivity : AppCompatActivity() {
             .show()
     }
 
+    /** v1.2.0: PEM 파일 선택(SAF)으로 고른 파일을 읽는다(최대 [MAX_PEM_FILE_BYTES]). 실패 시 null. */
+    private fun readPemFileText(uri: Uri): String? {
+        return try {
+            contentResolver.openInputStream(uri)?.use { input ->
+                val buffer = ByteArray(4_096)
+                val out = java.io.ByteArrayOutputStream()
+                while (out.size() <= MAX_PEM_FILE_BYTES) {
+                    val read = input.read(buffer)
+                    if (read < 0) break
+                    out.write(buffer, 0, read)
+                }
+                val bytes = out.toByteArray()
+                String(bytes, 0, minOf(bytes.size, MAX_PEM_FILE_BYTES), Charsets.UTF_8).trim()
+            }
+        } catch (e: Exception) {
+            null
+        }
+    }
+
+    private fun pemErrorString(error: VcpKeyError): Int = when (error) {
+        VcpKeyError.EMPTY -> R.string.api_pem_error_empty
+        VcpKeyError.NOT_PEM -> R.string.api_pem_error_not_pem
+        VcpKeyError.UNSUPPORTED_BLOCK -> R.string.api_pem_error_unsupported
+        VcpKeyError.INVALID_DER -> R.string.api_pem_error_invalid_der
+        VcpKeyError.NOT_P256 -> R.string.api_pem_error_not_p256
+        VcpKeyError.INVALID_PRIVATE_KEY -> R.string.api_pem_error_invalid_key
+        VcpKeyError.PUBLIC_KEY_MISMATCH -> R.string.api_pem_error_public_mismatch
+    }
+
     private fun showInfoDialog(titleRes: Int, messageRes: Int) {
         AlertDialog.Builder(this)
             .setTitle(titleRes)
@@ -1003,6 +1055,10 @@ class MainActivity : AppCompatActivity() {
         val etRefreshToken = view.findViewById<TextInputEditText>(R.id.etApiRefreshToken)
         val tilVin = view.findViewById<TextInputLayout>(R.id.tilApiVin)
         val etVin = view.findViewById<TextInputEditText>(R.id.etApiVin)
+        val tilPrivateKey = view.findViewById<TextInputLayout>(R.id.tilApiPrivateKey)
+        val etPrivateKey = view.findViewById<TextInputEditText>(R.id.etApiPrivateKey)
+        val btnPickPem = view.findViewById<MaterialButton>(R.id.btnApiPickPem)
+        val tvSigning = view.findViewById<TextView>(R.id.tvApiSigningStatus)
         val tilProxy = view.findViewById<TextInputLayout>(R.id.tilApiProxy)
         val etProxy = view.findViewById<TextInputEditText>(R.id.etApiProxy)
         val tvMessage = view.findViewById<TextView>(R.id.tvApiMessage)
@@ -1018,7 +1074,8 @@ class MainActivity : AppCompatActivity() {
             proxyUrl = prefs.teslaCommandProxyUrl,
             hasClientSecret = secureStore.hasSecret(TeslaSecureStore.KEY_CLIENT_SECRET),
             hasRefreshToken = secureStore.hasSecret(TeslaSecureStore.KEY_REFRESH_TOKEN),
-            connectionVerified = prefs.teslaConnectionVerified
+            connectionVerified = prefs.teslaConnectionVerified,
+            hasPrivateKeyPem = secureStore.hasSecret(TeslaSecureStore.KEY_VEHICLE_PRIVATE_KEY_PEM)
         )
 
         val regions = TeslaRegion.entries
@@ -1036,7 +1093,7 @@ class MainActivity : AppCompatActivity() {
         etClientId.setText(config.clientId)
         etVin.setText(config.vinInput)
         etProxy.setText(config.proxyUrl)
-        listOf(tilClientId, tilClientSecret, tilRefreshToken, tilProxy).forEach { it.error = null }
+        listOf(tilClientId, tilClientSecret, tilRefreshToken, tilPrivateKey, tilProxy).forEach { it.error = null }
         tvMessage.text = ""
 
         fun applySecretPlaceholders() {
@@ -1045,6 +1102,33 @@ class MainActivity : AppCompatActivity() {
             tilClientSecret.helperText = if (config.hasClientSecret) getString(R.string.api_secret_saved_hint) else null
             tilRefreshToken.placeholderText = if (config.hasRefreshToken) placeholder else null
             tilRefreshToken.helperText = if (config.hasRefreshToken) getString(R.string.api_secret_saved_hint) else null
+            tilPrivateKey.placeholderText = if (config.hasPrivateKeyPem) placeholder else null
+            tilPrivateKey.helperText = if (config.hasPrivateKeyPem) {
+                getString(R.string.api_secret_saved_hint)
+            } else {
+                getString(R.string.api_private_key_hint)
+            }
+        }
+
+        fun applySigningStatus() {
+            val textRes: Int
+            val colorRes: Int
+            when (config.signingStatus) {
+                SigningStatus.DIRECT -> {
+                    textRes = R.string.api_signing_direct
+                    colorRes = R.color.success
+                }
+                SigningStatus.PROXY -> {
+                    textRes = if (config.hasPrivateKeyPem) R.string.api_signing_proxy_and_direct else R.string.api_signing_proxy
+                    colorRes = R.color.primary
+                }
+                SigningStatus.NONE -> {
+                    textRes = R.string.api_signing_none
+                    colorRes = R.color.text_secondary
+                }
+            }
+            tvSigning.setText(textRes)
+            tvSigning.setTextColor(ContextCompat.getColor(this, colorRes))
         }
 
         fun applyStatus(status: ApiStatus) {
@@ -1080,13 +1164,26 @@ class MainActivity : AppCompatActivity() {
 
         applySecretPlaceholders()
         applyStatus(config.status)
+        applySigningStatus()
 
         val dialog = AlertDialog.Builder(this)
             .setView(view)
             .setCancelable(true)
             .create()
 
+        dialog.setOnDismissListener {
+            if (apiPemEditTarget === etPrivateKey) apiPemEditTarget = null
+        }
         btnClose.setOnClickListener { dialog.dismiss() }
+        btnPickPem.setOnClickListener {
+            apiPemEditTarget = etPrivateKey
+            try {
+                pemPickerLauncher.launch(arrayOf("*/*"))
+            } catch (e: Exception) {
+                apiPemEditTarget = null
+                Toast.makeText(this, R.string.api_pem_file_read_failed, Toast.LENGTH_SHORT).show()
+            }
+        }
 
         btnSave.setOnClickListener {
             val draft = TeslaApiDraft(
@@ -1095,13 +1192,15 @@ class MainActivity : AppCompatActivity() {
                 clientSecretInput = etClientSecret.text?.toString(),
                 refreshTokenInput = etRefreshToken.text?.toString(),
                 vinInput = etVin.text?.toString(),
-                proxyUrl = etProxy.text?.toString()
+                proxyUrl = etProxy.text?.toString(),
+                privateKeyPemInput = etPrivateKey.text?.toString()
             )
             val save = config.save(draft)
             val errs = save.errors
             tilClientId.error = if (SettingsValidator.ApiField.CLIENT_ID in errs) getString(R.string.api_error_client_id) else null
             tilClientSecret.error = if (SettingsValidator.ApiField.CLIENT_SECRET in errs) getString(R.string.api_error_client_secret) else null
             tilRefreshToken.error = if (SettingsValidator.ApiField.REFRESH_TOKEN in errs) getString(R.string.api_error_refresh_token) else null
+            tilPrivateKey.error = save.privateKeyError?.let { getString(pemErrorString(it)) }
             tilProxy.error = if (SettingsValidator.ApiField.PROXY_URL in errs) getString(R.string.api_error_proxy) else null
             if (!save.isValid) return@setOnClickListener
 
@@ -1122,6 +1221,13 @@ class MainActivity : AppCompatActivity() {
                     storeOk = false
                 }
             }
+            save.privateKeyPemToStore?.let { pem ->
+                if (secureStore.putSecret(TeslaSecureStore.KEY_VEHICLE_PRIVATE_KEY_PEM, pem)) {
+                    etPrivateKey.setText("")
+                } else {
+                    storeOk = false
+                }
+            }
             if (!storeOk) {
                 Toast.makeText(this, R.string.api_store_failed_toast, Toast.LENGTH_LONG).show()
                 return@setOnClickListener
@@ -1136,6 +1242,7 @@ class MainActivity : AppCompatActivity() {
             prefs.teslaConnectionVerified = config.connectionVerified
             applySecretPlaceholders()
             applyStatus(config.status)
+            applySigningStatus()
             tvMessage.text = ""
             Toast.makeText(this, R.string.api_saved_toast, Toast.LENGTH_SHORT).show()
             refreshVehicleOnline()
@@ -1298,5 +1405,6 @@ class MainActivity : AppCompatActivity() {
         private const val TAB_SETTINGS = 1
         private const val TAB_RECORDS = 2
         private const val MAX_RECORD_ROWS = 50
+        private const val MAX_PEM_FILE_BYTES = 16 * 1024
     }
 }

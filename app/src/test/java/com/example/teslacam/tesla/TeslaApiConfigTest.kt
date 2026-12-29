@@ -1,6 +1,8 @@
 package com.example.teslacam.tesla
 
 import com.example.teslacam.data.SettingsValidator
+import com.example.teslacam.tesla.vcp.VcpKeyError
+import com.example.teslacam.tesla.vcp.VcpTestVectors
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -25,8 +27,9 @@ class TeslaApiConfigTest {
         clientSecretInput: String? = "",
         refreshTokenInput: String? = "",
         vinInput: String? = "VIN123",
-        proxyUrl: String? = "https://proxy.example.com"
-    ) = TeslaApiDraft(regionKey, clientId, clientSecretInput, refreshTokenInput, vinInput, proxyUrl)
+        proxyUrl: String? = "https://proxy.example.com",
+        privateKeyPemInput: String? = null
+    ) = TeslaApiDraft(regionKey, clientId, clientSecretInput, refreshTokenInput, vinInput, proxyUrl, privateKeyPemInput)
 
     @Test
     fun `status reflects stored and verified state`() {
@@ -153,5 +156,99 @@ class TeslaApiConfigTest {
         assertEquals(ApiStatus.STORED, unverified.status)
         assertEquals(ApiStatus.CONNECTED, unverified.withConnectionVerified(true).status)
         assertEquals(ApiStatus.STORED, saved.withConnectionVerified(false).status)
+    }
+    // ------------------------------------------------------------------
+    // v1.2.0: 가상 키 개인키(PEM) 비파괴 저장·상태
+    // ------------------------------------------------------------------
+
+    @Test
+    fun `saving a valid pem stores it and marks direct signing ready`() {
+        val empty = TeslaApiConfig()
+        val result = empty.save(
+            draft(
+                clientId = "client-1",
+                clientSecretInput = "secret",
+                refreshTokenInput = "refresh",
+                vinInput = "VIN123",
+                proxyUrl = "",
+                privateKeyPemInput = VcpTestVectors.SEC1_PEM
+            )
+        )
+        assertTrue(result.isValid)
+        assertEquals(VcpTestVectors.SEC1_PEM.trim(), result.privateKeyPemToStore)
+        assertNull(result.privateKeyError)
+        assertTrue(result.config.hasPrivateKeyPem)
+        assertEquals(SigningStatus.DIRECT, result.config.signingStatus)
+    }
+
+    @Test
+    fun `PKCS8 pem is also accepted`() {
+        val empty = TeslaApiConfig()
+        val result = empty.save(
+            draft(
+                clientId = "client-1",
+                clientSecretInput = "secret",
+                refreshTokenInput = "refresh",
+                vinInput = "VIN123",
+                proxyUrl = "",
+                privateKeyPemInput = VcpTestVectors.PKCS8_PEM
+            )
+        )
+        assertTrue(result.isValid)
+        assertEquals(VcpTestVectors.PKCS8_PEM.trim(), result.privateKeyPemToStore)
+        assertTrue(result.config.hasPrivateKeyPem)
+        assertEquals(SigningStatus.DIRECT, result.config.signingStatus)
+    }
+
+    @Test
+    fun `blank pem keeps the stored key and never returns it for overwrite`() {
+        val withPem = saved.copy(proxyUrl = "", hasPrivateKeyPem = true)
+        val result = withPem.save(draft(clientId = "client-1", proxyUrl = ""))
+        assertTrue(result.isValid)
+        assertNull(result.privateKeyPemToStore)
+        assertNull(result.privateKeyError)
+        assertTrue(result.config.hasPrivateKeyPem)
+        assertEquals(SigningStatus.DIRECT, result.config.signingStatus)
+        // 인증 정보가 그대로면 연결 확인 상태 유지
+        assertTrue(result.config.connectionVerified)
+    }
+
+    @Test
+    fun `proxy url takes priority over pem in the signing status`() {
+        val withBoth = saved.copy(proxyUrl = "https://proxy.example.com", hasPrivateKeyPem = true)
+        assertEquals(SigningStatus.PROXY, withBoth.signingStatus)
+        assertEquals(SigningStatus.PROXY, saved.signingStatus)
+        assertEquals(SigningStatus.NONE, saved.copy(proxyUrl = "", hasPrivateKeyPem = false).signingStatus)
+        assertEquals(SigningStatus.DIRECT, saved.copy(proxyUrl = "", hasPrivateKeyPem = true).signingStatus)
+    }
+
+    @Test
+    fun `invalid pem is rejected without changing anything`() {
+        val result = saved.save(draft(privateKeyPemInput = "not a pem"))
+        assertFalse(result.isValid)
+        assertTrue(SettingsValidator.ApiField.PRIVATE_KEY_PEM in result.errors)
+        assertEquals(VcpKeyError.NOT_PEM, result.privateKeyError)
+        assertNull(result.privateKeyPemToStore)
+        assertEquals(saved, result.config)
+    }
+
+    @Test
+    fun `saving other fields with an invalid pem keeps existing config untouched`() {
+        val withPem = saved.copy(hasPrivateKeyPem = true)
+        val result = withPem.save(draft(proxyUrl = "https://new-proxy.example.com", privateKeyPemInput = "junk"))
+        assertFalse(result.isValid)
+        assertEquals(VcpKeyError.NOT_PEM, result.privateKeyError)
+        assertEquals(withPem, result.config)
+        assertTrue(result.config.hasPrivateKeyPem)
+    }
+
+    @Test
+    fun `repasting a valid pem replaces it and keeps connection verified`() {
+        val withPem = saved.copy(proxyUrl = "", hasPrivateKeyPem = true)
+        val result = withPem.save(draft(privateKeyPemInput = VcpTestVectors.PKCS8_PEM))
+        assertTrue(result.isValid)
+        assertEquals(VcpTestVectors.PKCS8_PEM.trim(), result.privateKeyPemToStore)
+        assertTrue(result.config.hasPrivateKeyPem)
+        assertTrue(result.config.connectionVerified)
     }
 }

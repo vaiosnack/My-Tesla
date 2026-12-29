@@ -240,24 +240,57 @@ class TeslaRemoteCommandTest {
     // ------------------------------------------------------------------
 
     @Test
-    fun `trunk without proxy fails gracefully without network calls`() {
+    fun `trunk without proxy or pem fails gracefully without network calls`() {
         val gateway = FakeGateway()
         val result = executor(gateway, proxyUrl = "").execute(TeslaCommand.TRUNK_OPEN)
 
         assertTrue(result is TeslaCommandResult.Error)
-        assertEquals("프록시 URL 설정이 필요해요", (result as TeslaCommandResult.Error).message)
+        assertEquals(TeslaRemoteCommandExecutor.SIGNED_COMMAND_REQUIRED_MESSAGE, (result as TeslaCommandResult.Error).message)
+        assertEquals("가상 키 개인키(PEM) 또는 프록시 URL 설정이 필요해요", (result as TeslaCommandResult.Error).message)
         assertTrue(gateway.wakeCalls.isEmpty())
         assertTrue(gateway.commands.isEmpty())
         assertTrue(gateway.vehicleDataCalls.isEmpty())
     }
 
     @Test
-    fun `door unlock without proxy fails gracefully`() {
+    fun `door unlock without proxy or pem fails gracefully`() {
         val gateway = FakeGateway()
         val result = executor(gateway, proxyUrl = "   ").execute(TeslaCommand.DOOR_UNLOCK)
 
         assertTrue(result is TeslaCommandResult.Error)
-        assertEquals("프록시 URL 설정이 필요해요", (result as TeslaCommandResult.Error).message)
+        assertEquals(TeslaRemoteCommandExecutor.SIGNED_COMMAND_REQUIRED_MESSAGE, (result as TeslaCommandResult.Error).message)
+        assertTrue(gateway.commands.isEmpty())
+    }
+
+    @Test
+    fun `direct signing without proxy is allowed when pem is available`() {
+        val gateway = FakeGateway()
+        val result = TeslaRemoteCommandExecutor(
+            gateway = gateway,
+            proxyUrl = "",
+            directSigningAvailable = true
+        ).execute(TeslaCommand.TRUNK_OPEN)
+
+        assertTrue(result is TeslaCommandResult.Success)
+        assertEquals(1, gateway.commands.size)
+        assertEquals("actuate_trunk", gateway.commands[0].command.apiName)
+        assertEquals("{\"which_trunk\":\"rear\"}", gateway.commands[0].bodyJson)
+    }
+
+    @Test
+    fun `direct signing without proxy still refuses when pem is absent`() {
+        val gateway = FakeGateway()
+        val result = TeslaRemoteCommandExecutor(
+            gateway = gateway,
+            proxyUrl = "",
+            directSigningAvailable = false
+        ).execute(TeslaCommand.DOOR_UNLOCK)
+
+        assertTrue(result is TeslaCommandResult.Error)
+        assertEquals(
+            TeslaRemoteCommandExecutor.SIGNED_COMMAND_REQUIRED_MESSAGE,
+            (result as TeslaCommandResult.Error).message
+        )
         assertTrue(gateway.commands.isEmpty())
     }
 

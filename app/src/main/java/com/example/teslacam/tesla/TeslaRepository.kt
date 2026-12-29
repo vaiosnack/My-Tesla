@@ -2,6 +2,12 @@ package com.example.teslacam.tesla
 
 import android.content.Context
 import com.example.teslacam.data.AppPreferences
+import com.example.teslacam.tesla.vcp.TeslaVcpSessionClient
+import com.example.teslacam.tesla.vcp.VcpCommandOutcome
+import com.example.teslacam.tesla.vcp.VcpErrors
+import com.example.teslacam.tesla.vcp.VcpKeyParseResult
+import com.example.teslacam.tesla.vcp.VcpKeyParser
+import com.example.teslacam.tesla.vcp.VcpVcsecCommand
 import java.util.Locale
 
 /** `vehicle_data` 조회 결과(절전/캐시 포함). */
@@ -41,6 +47,11 @@ class TeslaRepository private constructor(context: Context) {
     private val secureStore = TeslaSecureStore(appContext)
     private val fileStore = TeslaFileStore(appContext)
     private val http = TeslaHttpClient()
+
+    // v1.2.0: 온디바이스 직접 서명 클라이언트(프로세스 메모리 캐시 — PEM/VIN이 바뀌면 새로 만든다).
+    private var vcpClient: TeslaVcpSessionClient? = null
+    private var vcpClientPem: String? = null
+    private var vcpClientVin: String? = null
 
     private val tokenStore = object : TeslaTokenStore {
         override var refreshToken: String
@@ -88,11 +99,38 @@ class TeslaRepository private constructor(context: Context) {
         prefs.teslaAccessTokenExpiresAt = 0L
     }
 
+    /** v1.2.0: 가상 키 개인키(PEM)가 암호화 저장돼 있는지. */
+    fun hasStoredPrivateKeyPem(): Boolean =
+        secureStore.hasSecret(TeslaSecureStore.KEY_VEHICLE_PRIVATE_KEY_PEM)
+
+    /** PEM·VIN이 바뀌면 세션을 버리고 새 서명 클라이언트를 만든다. PEM 해석 실패 시 null. */
+    @Synchronized
+    private fun vcpClientFor(pem: String, vin: String): TeslaVcpSessionClient? {
+        val cached = vcpClient
+        if (cached != null && vcpClientPem == pem && vcpClientVin == vin) return cached
+        val parsed = VcpKeyParser.parsePem(pem)
+        if (parsed !is VcpKeyParseResult.Success) {
+            vcpClient = null
+            vcpClientPem = null
+            vcpClientVin = null
+            return null
+        }
+        return TeslaVcpSessionClient(parsed.key, vin).also {
+            vcpClient = it
+            vcpClientPem = pem
+            vcpClientVin = vin
+        }
+    }
+
     /** 연결 설정 삭제: 비밀값·캐시·연결 정보를 모두 지운다. 주차 스냅샷은 유지. */
+    @Synchronized
     fun clearConfiguration() {
         prefs.clearTeslaConfig()
         secureStore.clearAll()
         fileStore.clearCachedVehicleData()
+        vcpClient = null
+        vcpClientPem = null
+        vcpClientVin = null
     }
 
     fun loadParkingSnapshot(): ParkingSnapshot? = fileStore.loadParkingSnapshot()
@@ -202,7 +240,12 @@ class TeslaRepository private constructor(context: Context) {
     }
 
     /**
-     * 차량 명령 전송. 프록시 URL이 설정돼 있으면 명령은 그 주소로 보낸다.
+     * 차량 명령 전송.
+     *
+     * - 프록시 URL이 설정돼 있으면 명령은 그 주소로 보낸다(기존 동작).
+     * - 프록시가 없고 서명 명령(`actuate_trunk` · `door_unlock`)이면 저장된 가상 키 개인키(PEM)로
+     *   **휴대폰에서 직접 서명**(`POST /api/1/vehicles/{vin}/signed_command`)해 보낸다. 서버·프록시 불필요.
+     * - 프록시도 PEM도 없으면 실행기가 `가상 키 개인키(PEM) 또는 프록시 URL 설정이 필요해요`로 안내한다.
      *
      * 절전 차량이면 먼저 wake_up 후 온라인이 될 때까지 기다리고(폴링), 명령이 408을 돌려주면
      * 짧은 백오프 후 한 번 재시도한다. 진행 문구는 [onProgress]로 전달한다.
@@ -213,6 +256,7 @@ class TeslaRepository private constructor(context: Context) {
         onProgress: (String) -> Unit = {}
     ): TeslaCommandResult {
         val proxyUrl = prefs.teslaCommandProxyUrl.trim().trimEnd('/')
+        val pemSaved = hasStoredPrivateKeyPem()
         return try {
             withAuthRetry { access ->
                 val base = currentBaseUrl()
@@ -233,12 +277,17 @@ class TeslaRepository private constructor(context: Context) {
                         identifier: String,
                         command: TeslaCommand,
                         bodyJson: String
-                    ): TeslaCommandOutcome =
-                        http.sendCommand(commandBase, access, identifier, command, bodyJson)
+                    ): TeslaCommandOutcome {
+                        if (proxyUrl.isNotEmpty() || !command.requiresProxy) {
+                            return http.sendCommand(commandBase, access, identifier, command, bodyJson)
+                        }
+                        return sendSignedVcsecCommand(base, access, identifier, command)
+                    }
                 }
                 val executor = TeslaRemoteCommandExecutor(
                     gateway = gateway,
                     proxyUrl = proxyUrl,
+                    directSigningAvailable = pemSaved,
                     onProgress = onProgress,
                     bodyFor = { c -> buildCommandBody(c, targetTempC) }
                 )
@@ -248,6 +297,40 @@ class TeslaRepository private constructor(context: Context) {
             TeslaCommandResult.Error(e.message ?: "명령을 보내지 못했습니다.")
         } catch (e: Exception) {
             TeslaCommandResult.Error(e.message ?: "명령을 보내지 못했습니다.")
+        }
+    }
+
+    /** v1.2.0: 저장된 가상 키 개인키(PEM)로 VCSEC 명령을 온디바이스 서명해 `/signed_command`로 보낸다. */
+    private fun sendSignedVcsecCommand(
+        base: String,
+        accessToken: String,
+        vin: String,
+        command: TeslaCommand
+    ): TeslaCommandOutcome {
+        val vcpCommand = when (command) {
+            TeslaCommand.DOOR_UNLOCK -> VcpVcsecCommand.DOOR_UNLOCK
+            TeslaCommand.TRUNK_OPEN -> VcpVcsecCommand.TRUNK_OPEN
+            TeslaCommand.TRUNK_CLOSE -> VcpVcsecCommand.TRUNK_CLOSE
+            TeslaCommand.FRUNK_OPEN -> VcpVcsecCommand.FRUNK_OPEN
+            else -> return TeslaCommandOutcome(success = false, reason = VcpErrors.REJECTED)
+        }
+        val pem = secureStore.getSecret(TeslaSecureStore.KEY_VEHICLE_PRIVATE_KEY_PEM)
+        if (pem.isBlank()) {
+            return TeslaCommandOutcome(success = false, reason = VcpErrors.NO_KEY_OR_PROXY)
+        }
+        val client = vcpClientFor(pem, vin)
+            ?: return TeslaCommandOutcome(success = false, reason = VcpErrors.INVALID_STORED_PEM)
+        return when (val outcome = client.sendVcsecCommand(vcpCommand) { routable ->
+            http.sendSignedCommand(base, accessToken, vin, routable)
+        }) {
+            is VcpCommandOutcome.Success -> TeslaCommandOutcome(success = true)
+            VcpCommandOutcome.Asleep -> TeslaCommandOutcome(
+                success = false,
+                reason = "차량이 절전 상태이거나 응답하지 않습니다.",
+                httpCode = 408,
+                asleep = true
+            )
+            is VcpCommandOutcome.Failure -> TeslaCommandOutcome(success = false, reason = outcome.message)
         }
     }
 

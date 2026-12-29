@@ -74,7 +74,7 @@ object SettingsValidator {
         )
     }
 
-    enum class ApiField { CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN, PROXY_URL }
+    enum class ApiField { CLIENT_ID, CLIENT_SECRET, REFRESH_TOKEN, PROXY_URL, PRIVATE_KEY_PEM }
 
     data class ApiConfigInput(
         val clientId: String?,

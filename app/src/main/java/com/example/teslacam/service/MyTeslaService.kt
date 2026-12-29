@@ -23,6 +23,7 @@ import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.teslacam.R
 import com.example.teslacam.briefing.BriefingEngine
+import com.example.teslacam.briefing.DepartureBriefingGate
 import com.example.teslacam.briefing.DriveStartDetector
 import com.example.teslacam.data.AppPreferences
 import com.example.teslacam.data.BriefingTriggerMode
@@ -59,11 +60,13 @@ class MyTeslaService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val driveStartDetector = DriveStartDetector()
+    private val departureBriefingGate = DepartureBriefingGate(BRIEFING_COOLDOWN_MS)
     private var briefingExecutor: ExecutorService? = null
     private var locationUpdatesStarted = false
     private var foregroundStarted = false
     private var destroyed = false
     private var briefingInProgress = false
+    private var manualStopRequested = false
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(locationResult: LocationResult) {
@@ -77,6 +80,8 @@ class MyTeslaService : Service() {
             if (destroyed) return
             val now = SystemClock.elapsedRealtime()
             if (driveStartDetector.isArmed && !driveStartDetector.hasTriggered) {
+                // v1.2.2: 25초 폴백은 실제 차량 BT가 연결된 경우에만 허용한다.
+                driveStartDetector.setFallbackAllowed(BluetoothConnectionChecker.isTargetDeviceConnected(this@MyTeslaService, prefs))
                 if (driveStartDetector.onTick(now)) {
                     triggerAutoBriefing()
                 }
@@ -102,6 +107,7 @@ class MyTeslaService : Service() {
         when (intent?.action) {
             ACTION_STOP -> {
                 // 사용자가 알림의 「중지」를 직접 누른 경우: 같은 연결이 유지되는 동안 자동으로 다시 켜지 않는다.
+                manualStopRequested = true
                 prefs.autoStartManualStop = true
                 prefs.alertsEnabled = false
                 stopSelf()
@@ -137,10 +143,17 @@ class MyTeslaService : Service() {
     override fun onDestroy() {
         destroyed = true
         running = false
-        try {
-            ParkingSnapshotHelper.saveOnServiceDestroy(this)
-        } catch (e: Exception) {
-            Log.w(TAG, "서비스 종료 주차 스냅샷 저장 실패", e)
+        val manualStop = manualStopRequested || manualStopRequestedStatic
+        manualStopRequestedStatic = false
+        // v1.2.2: 사용자가 수동으로 끈 경우 주행 중 좌표를 주차 위치로 덮어쓰지 않는다.
+        if (ServiceStopPolicy.shouldSaveParkingSnapshotOnDestroy(manualStop)) {
+            try {
+                ParkingSnapshotHelper.saveOnServiceDestroy(this)
+            } catch (e: Exception) {
+                Log.w(TAG, "서비스 종료 주차 스냅샷 저장 실패", e)
+            }
+        } else {
+            Log.i(TAG, "수동 중지로 서비스 종료 — 주차 위치 스냅샷 저장 생략")
         }
         try {
             if (tripTracker.isActive) {
@@ -274,13 +287,14 @@ class MyTeslaService : Service() {
             BriefingTriggerMode.BT_CONNECT -> triggerAutoBriefing()
             BriefingTriggerMode.DRIVE_START -> {
                 if (!armDriveStart) return
-                // v1.2.1: 서비스가 실제로 실행됐다면(차량 BT 자동 시작·수동 알림 시작·재부팅 복원)
-                // 「운전 시작」 감지를 무장한다. 예전에는 이 순간 BT 연결 판정이 한 번만 맞아야 해서,
-                // 권한·타이밍·기기 미선택 등으로 판정이 어긋나면 자동 브리핑이 영구히 울리지 않았다.
-                if (!BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs)) {
-                    Log.i(TAG, "차량 BT 연결 판정은 false이지만 서비스가 실행 중이므로 운전 시작 브리핑 감지를 무장합니다.")
+                // v1.2.2: 서비스가 실행 중이면 「운전 시작」 감지를 무장하되, 25초 폴백은
+                // 실제 차량 BT가 연결돼 있을 때만 허용한다. BT가 끊겨 있으면 실제 주행 속도
+                // (>= 7km/h 유지) 또는 수동 브리핑으로만 동작한다.
+                val btConnected = BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs)
+                if (!btConnected) {
+                    Log.i(TAG, "차량 BT 연결이 확인되지 않아 운전 시작 감지를 무장하되 25초 폴백은 막습니다.")
                 }
-                driveStartDetector.arm(now)
+                driveStartDetector.arm(now, allowFallback = btConnected)
                 mainHandler.removeCallbacks(fallbackTick)
                 mainHandler.postDelayed(fallbackTick, FALLBACK_TICK_MS)
             }
@@ -298,10 +312,16 @@ class MyTeslaService : Service() {
             speedMps = speedMps,
             timeMillis = if (location.time > 0L) location.time else System.currentTimeMillis()
         )
-        tripTracker.onLocation(location.latitude, location.longitude, speedKmh?.toFloat())
+        tripTracker.onLocation(
+            lat = location.latitude,
+            lon = location.longitude,
+            speedKmh = speedKmh?.toFloat(),
+            accuracyMeters = if (location.hasAccuracy()) location.accuracy else null
+        )
         if (prefs.briefingTriggerMode == BriefingTriggerMode.DRIVE_START &&
             driveStartDetector.isArmed && !driveStartDetector.hasTriggered
         ) {
+            driveStartDetector.setFallbackAllowed(BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs))
             if (driveStartDetector.onLocation(speedKmh, SystemClock.elapsedRealtime())) {
                 triggerAutoBriefing()
             }
@@ -312,18 +332,29 @@ class MyTeslaService : Service() {
     // 브리핑(실시간 — 저장하지 않음)
     // ---------------------------------------------------------------------
 
-    /** 자동 트리거(운전 시작·BT 연결) 브리핑. 같은 출발에서 5분 안에 다시 트리거되면 건너뛴다. */
+    /**
+     * 자동 트리거(운전 시작·BT 연결) 브리핑.
+     * v1.2.2: 같은 주행(서비스 인스턴스)에서는 정확히 1회만 울리고, 서비스가 재시작돼도
+     * 30분([BRIEFING_COOLDOWN_MS]) 안에는 다시 울리지 않는다.
+     */
     private fun triggerAutoBriefing() {
         val nowWall = System.currentTimeMillis()
-        val last = prefs.lastDepartureBriefingAtMillis
-        if (last > 0L && nowWall >= last && nowWall - last < BRIEFING_COOLDOWN_MS) {
-            Log.i(TAG, "자동 브리핑 쿨다운(5분)으로 건너뜀: ${nowWall - last}ms 경과")
-            return
+        when (departureBriefingGate.decide(nowWall, prefs.lastDepartureBriefingAtMillis)) {
+            DepartureBriefingGate.Decision.SPEAK -> Unit
+            DepartureBriefingGate.Decision.SKIP_ALREADY_SPOKEN -> {
+                Log.i(TAG, "이번 주행에서 자동 브리핑은 이미 처리되어 건너뜀")
+                return
+            }
+            DepartureBriefingGate.Decision.SKIP_COOLDOWN -> {
+                Log.i(TAG, "자동 브리핑 쿨다운(30분)으로 건너뜀: ${nowWall - prefs.lastDepartureBriefingAtMillis}ms 경과")
+                return
+            }
         }
         prefs.lastDepartureBriefingAtMillis = nowWall
         runBriefing()
     }
 
+    /** 사용자가 직접 누른 수동 브리핑 — 쿨다운과 무관하게 즉시 실행한다. */
     private fun triggerManualBriefing() {
         runBriefing()
     }
@@ -347,12 +378,18 @@ class MyTeslaService : Service() {
                     return@post
                 }
                 if (result.hasSpeech) {
+                    ttsHelper.updateSettings(prefs.ttsSettings())
                     val spoken = ttsHelper.speak(
                         result.speech,
                         queueMode = TextToSpeech.QUEUE_FLUSH,
                         queueIfNotReady = true
                     )
-                    Log.i(TAG, "자동 브리핑 발화 요청: started=$spoken, sources=${result.sourceSummary}")
+                    // v1.2.2: 실제 발화가 시작(또는 대기 등록)됐을 때만 시각을 기록한다.
+                    // 수동 브리핑 직후 출발해도 몇 초 뒤 자동 브리핑이 또 울리지 않게 한다.
+                    if (spoken || ttsHelper.hasPendingOrActiveSpeech) {
+                        prefs.lastDepartureBriefingAtMillis = System.currentTimeMillis()
+                    }
+                    Log.i(TAG, "브리핑 발화 요청: started=$spoken, sources=${result.sourceSummary}")
                 } else {
                     Log.w(TAG, "브리핑 문장이 비어 있어 발화하지 않음")
                 }
@@ -381,21 +418,59 @@ class MyTeslaService : Service() {
         private const val LOCATION_INTERVAL_MS = 1_500L
         private const val FALLBACK_TICK_MS = 1_000L
 
-        /** 같은 출발에서 서비스가 곧바로 재시작돼도 자동 브리핑을 중복하지 않는 간격(5분). */
-        const val BRIEFING_COOLDOWN_MS = 5L * 60L * 1000L
+        /** 같은 출발에서 서비스가 곧바로 재시작돼도 자동 브리핑을 중복하지 않는 간격(30분). */
+        const val BRIEFING_COOLDOWN_MS = DepartureBriefingGate.DEFAULT_COOLDOWN_MS
+
+        /** 시작 요청 직후 서비스 onCreate가 아직 안 된 짧은 유예 구간(ms). UI 상태 동기화에 쓴다. */
+        private const val START_PENDING_WINDOW_MS = 5_000L
 
         @Volatile
         private var running = false
 
+        /** 사용자가 스위치로 알림을 껐을 때(onCreate 전 stopService 포함) 수동 중지임을 표시. */
+        @Volatile
+        private var manualStopRequestedStatic = false
+
+        @Volatile
+        private var startRequestedAtMs = 0L
+
         fun isRunning(): Boolean = running
 
+        /** startForegroundService 요청 직후 서비스가 아직 onCreate 전인 짧은 유예 구간인지. */
+        fun isStartPending(): Boolean {
+            val at = startRequestedAtMs
+            if (at == 0L) return false
+            val elapsed = SystemClock.elapsedRealtime() - at
+            return elapsed in 0..START_PENDING_WINDOW_MS
+        }
+
         fun start(context: Context) {
+            startRequestedAtMs = SystemClock.elapsedRealtime()
             val intent = Intent(context, MyTeslaService::class.java).setAction(ACTION_START)
             ContextCompat.startForegroundService(context, intent)
         }
 
         fun stop(context: Context) {
             context.stopService(Intent(context, MyTeslaService::class.java))
+        }
+
+        /**
+         * 사용자가 스위치를 직접 꺼서 서비스를 중지한다.
+         * v1.2.2: 수동 중지 플래그를 세워 onDestroy에서 주차 위치 스냅샷을 저장하지 않게 한다.
+         */
+        fun stopByUser(context: Context) {
+            if (!running) {
+                context.stopService(Intent(context, MyTeslaService::class.java))
+                return
+            }
+            manualStopRequestedStatic = true
+            val intent = Intent(context, MyTeslaService::class.java).setAction(ACTION_STOP)
+            try {
+                context.startService(intent)
+            } catch (e: Exception) {
+                Log.w(TAG, "수동 중지 요청 실패 — stopService로 대체", e)
+                context.stopService(Intent(context, MyTeslaService::class.java))
+            }
         }
 
         /** 실행 중인 서비스에 한 번 브리핑을 요청한다. 서비스가 꺼져 있으면 false. */

@@ -128,15 +128,58 @@ internal object TripHistoryCodec {
         maxRecords: Int = MAX_RECORDS
     ): List<TripRecord> = (listOf(record) + existing).take(maxRecords.coerceAtLeast(1))
 
-    fun withLatestBatteryEnd(records: List<TripRecord>, batteryEndPercent: Int?): List<TripRecord> {
+    /** v1.2.2: 종료 배터리 보정을 허용하는 최대 지연 시간(15분). */
+    const val BATTERY_END_WINDOW_MS = 15L * 60L * 1000L
+
+    /**
+     * 종료 배터리%를 보정할 대상 기록을 고른다.
+     *
+     * - `endedAtMillis`가 [nowMillis] 기준 최근 [windowMs](15분) 안이고,
+     * - 아직 [TripRecord.batteryEndPercent]가 비어 있으며,
+     * - [notAfterMillis]가 주어지면 그 시각 이전에 끝난 기록만 고른다
+     *   (하차 시점 이전에 끝난 주행으로 한정해, 그사이 새로 시작·종료된 주행을 오염시키지 않는다).
+     *
+     * 후보가 여럿이면 가장 최근에 끝난 기록 하나만 고른다.
+     */
+    fun selectBatteryEndTarget(
+        records: List<TripRecord>,
+        nowMillis: Long,
+        windowMs: Long = BATTERY_END_WINDOW_MS,
+        notAfterMillis: Long? = null
+    ): TripRecord? {
+        if (windowMs < 0L) return null
+        return records
+            .filter { record ->
+                record.batteryEndPercent == null &&
+                    record.endedAtMillis > 0L &&
+                    record.endedAtMillis <= nowMillis &&
+                    nowMillis - record.endedAtMillis <= windowMs &&
+                    (notAfterMillis == null || record.endedAtMillis <= notAfterMillis)
+            }
+            .maxByOrNull { it.endedAtMillis }
+    }
+
+    /**
+     * v1.2.2: 기존 `records.first()`를 무조건 덮어쓰지 않고, [selectBatteryEndTarget]가 고른
+     * 기록 하나만 종료 배터리%로 보정한다. 대상이 없으면 원본 리스트를 그대로 돌려준다.
+     */
+    fun withLatestBatteryEnd(
+        records: List<TripRecord>,
+        batteryEndPercent: Int?,
+        nowMillis: Long,
+        windowMs: Long = BATTERY_END_WINDOW_MS,
+        notAfterMillis: Long? = null
+    ): List<TripRecord> {
         if (records.isEmpty() || batteryEndPercent == null) return records
-        val first = records.first()
-        val used = first.batteryStartPercent?.let { start -> max(0, start - batteryEndPercent) }
-        val updated = first.copy(
+        val target = selectBatteryEndTarget(records, nowMillis, windowMs, notAfterMillis) ?: return records
+        val index = records.indexOf(target)
+        if (index < 0) return records
+        val used = target.batteryStartPercent?.let { start -> max(0, start - batteryEndPercent) }
+        val updated = target.copy(
             batteryEndPercent = batteryEndPercent,
             batteryUsedPercent = used
         )
-        return listOf(updated) + records.drop(1)
+        return records.toMutableList().also { it[index] = updated }
     }
 }
 
@@ -177,9 +220,12 @@ class TripTracker(private val clock: () -> Long = { System.currentTimeMillis() }
         lat: Double,
         lon: Double,
         speedKmh: Float? = null,
-        nowMillis: Long = clock()
+        nowMillis: Long = clock(),
+        accuracyMeters: Float? = null
     ) {
         if (!active) return
+        // v1.2.2: 정확도가 나쁜(> 50m) 저정밀 좌표는 이동 거리 누적에서 제외한다.
+        if (accuracyMeters != null && accuracyMeters.isFinite() && accuracyMeters > MAX_ACCURACY_METERS) return
         val prevLat = lastLat
         val prevLon = lastLon
         if (prevLat == null || prevLon == null) {
@@ -271,6 +317,9 @@ class TripTracker(private val clock: () -> Long = { System.currentTimeMillis() }
     companion object {
         const val MIN_TRIP_DURATION_MS = 10_000L
         const val MIN_TRIP_DISTANCE_M = 50.0
+
+        /** v1.2.2: 이 값(m)보다 정확도가 나쁜 GPS 좌표는 거리 누적에서 제외한다. */
+        const val MAX_ACCURACY_METERS = 50f
 
         private const val MIN_STEP_METERS = 3.0
         private const val MAX_PLAUSIBLE_SPEED_MPS = 100.0

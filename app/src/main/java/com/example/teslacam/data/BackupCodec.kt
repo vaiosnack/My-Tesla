@@ -85,7 +85,9 @@ object BackupCodec {
     val FLOAT_KEYS = setOf(
         "tesla_tpms_min_psi",
         "tesla_climate_temp",
-        "ice_warning_threshold_c"
+        "ice_warning_threshold_c",
+        "tts_speech_rate",
+        "tts_pitch"
     )
 
     val STRING_KEYS = setOf(
@@ -97,7 +99,9 @@ object BackupCodec {
         "tesla_client_id",
         "tesla_vehicle_vin",
         "tesla_vehicle_input",
-        "tesla_command_proxy_url"
+        "tesla_command_proxy_url",
+        "tts_voice_name",
+        "tts_engine_preference"
     )
 
     private const val GROUP_BOOLEANS = "booleans"

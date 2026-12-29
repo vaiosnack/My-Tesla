@@ -329,7 +329,7 @@ class TeslaHttpClient(
     }
 
     companion object {
-        const val USER_AGENT = "MyTesla/1.2.1"
+        const val USER_AGENT = "MyTesla/1.2.2"
         const val TOKEN_URL = "https://fleet-auth.prd.vn.cloud.tesla.com/oauth2/v3/token"
 
         /**

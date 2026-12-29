@@ -27,9 +27,9 @@ class TeslaAlertEvaluatorTest {
             batteryRangeKm = 350.0,
             tirePressuresPsi = normalTires()
         )
+        // v1.2.2: 타이어 공기압은 출발 브리핑 문구에서 제외한다.
         assertEquals(
-            "차량 상태를 확인했습니다. 배터리 78퍼센트, 주행 가능 거리 약 350킬로미터입니다. " +
-                "타이어 공기압은 앞 왼쪽 42.1 psi, 앞 오른쪽 42.1 psi, 뒤 왼쪽 42.1 psi, 뒤 오른쪽 42.1 psi입니다.",
+            "차량 상태를 확인했습니다. 배터리 78퍼센트, 주행 가능 거리 약 350킬로미터입니다.",
             TeslaAlertEvaluator.formatBriefing(data)
         )
     }
@@ -52,10 +52,28 @@ class TeslaAlertEvaluatorTest {
             tirePressuresPsi = TeslaTirePressures(frontLeftPsi = psi(2.8), rearRightPsi = psi(3.0))
         )
         assertEquals(
-            "차량 상태를 확인했습니다. 배터리 50퍼센트, 주행 가능 거리 약 223킬로미터입니다. " +
-                "타이어 공기압은 앞 왼쪽 40.6 psi, 뒤 오른쪽 43.5 psi입니다.",
+            "차량 상태를 확인했습니다. 배터리 50퍼센트, 주행 가능 거리 약 223킬로미터입니다.",
             TeslaAlertEvaluator.formatBriefing(data)
         )
+    }
+
+    @Test
+    fun formatBriefingNeverContainsTirePressureNumbers() {
+        val data = TeslaVehicleData(
+            batteryPercent = 78,
+            batteryRangeKm = 350.0,
+            tirePressuresPsi = normalTires()
+        )
+        val briefing = TeslaAlertEvaluator.formatBriefing(data)!!
+        assertTrue(!briefing.contains("타이어"))
+        assertTrue(!briefing.contains("psi"))
+        assertTrue(!briefing.contains("공기압"))
+        // 저압 경고 자체는 안전 경고(푸시 알림용)로는 그대로 유지된다.
+        val low = TeslaVehicleData(
+            tirePressuresPsi = TeslaTirePressures(frontLeftPsi = 30.0, frontRightPsi = psi(2.9))
+        )
+        assertTrue(TeslaAlertEvaluator.buildSafetyWarning(low, 36.0)!!.contains("타이어 공기압 경고"))
+        assertNull(TeslaAlertEvaluator.buildSafetyWarning(data, 36.0))
     }
 
     @Test

@@ -6,8 +6,8 @@ import kotlin.math.roundToInt
 /**
  * v1.3.0 테슬라 선택 기능의 판단·문구 생성 로직(순수 Kotlin, Android 의존 없음).
  *
- * - ① 출발 브리핑: 배터리 잔량(%) · 주행가능거리(km) · 타이어 공기압 요약(bar)
- * - ② 안전 경고: 타이어 저압(psi) · 문/트렁크/프렁크/창문 열림
+ * - ① 출발 브리핑: 배터리 잔량(%) · 주행가능거리(km)  (v1.2.2: 타이어 공기압은 브리핑에서 제외)
+ * - ② 안전 경고: 타이어 저압(psi) · 문/트렁크/프렁크/창문 열림  (푸시 알림으로만 안내)
  * - ③ 주차 후 충전 미연결 알림: 배터리 < 임계치 AND 충전 상태가 Charging/Complete 아님
  */
 object TeslaAlertEvaluator {
@@ -24,9 +24,9 @@ object TeslaAlertEvaluator {
     /**
      * 출발 브리핑 문장을 만든다. 안내할 값이 하나도 없으면 null.
      *
-     * v1.4.1: 타이어 공기압을 PSI로 통일한다.
-     * 예: `차량 상태를 확인했습니다. 배터리 78퍼센트, 주행 가능 거리 약 350킬로미터입니다.
-     *      타이어 공기압은 앞 왼쪽 42 psi, 앞 오른쪽 42 psi, 뒤 왼쪽 41.5 psi, 뒤 오른쪽 42 psi입니다.`
+     * v1.2.2: 타이어 공기압 4바퀴 수치는 출발 브리핑 문구에서 완전히 제외한다.
+     * 예: `차량 상태를 확인했습니다. 배터리 78퍼센트, 주행 가능 거리 약 350킬로미터입니다.`
+     * 저압 경고는 [buildSafetyWarning]으로만 만들고 푸시 알림으로 보낸다.
      *
      * @param fromCache 절전 등으로 새로 조회하지 못하고 마지막 캐시를 안내할 때 true.
      */
@@ -39,14 +39,6 @@ object TeslaAlertEvaluator {
         rangeKm?.let { batteryAndRange += "주행 가능 거리 약 ${formatWholeKm(it)}킬로미터" }
         if (batteryAndRange.isNotEmpty()) {
             parts += batteryAndRange.joinToString(", ") + "입니다."
-        }
-
-        val tires = data.tirePressuresPsi?.values.orEmpty()
-        if (tires.isNotEmpty()) {
-            val tireText = tires.joinToString(", ") { (label, psi) ->
-                "$label ${formatTirePsi(psi)}"
-            }
-            parts += "타이어 공기압은 ${tireText}입니다."
         }
 
         if (parts.isEmpty()) return null

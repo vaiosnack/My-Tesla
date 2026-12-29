@@ -67,44 +67,55 @@ class BluetoothReceiver : BroadcastReceiver() {
         if (!matched) return
 
         val key = BluetoothConnectionRules.deviceKey(deviceAddress, deviceNames.firstOrNull())
+        val deduplicator = BluetoothEventDeduplicator().apply { restore(prefs.loadBtDeduplicatorSnapshot()) }
         when (transition) {
-            ConnectionTransition.CONNECTED -> handleConnected(context, prefs, key)
+            ConnectionTransition.CONNECTED -> handleConnected(context, prefs, key, deduplicator)
             ConnectionTransition.DISCONNECTED -> {
                 val isAclDisconnect = BluetoothConnectionRules.isAclDisconnect(action)
                 if (!isAclDisconnect && BluetoothConnectionChecker.isTargetDeviceConnected(context, prefs)) {
                     Log.i(TAG, "다른 블루투스 프로필이 아직 연결되어 있어 해제 처리를 보류합니다.")
                     return
                 }
-                handleDisconnected(context, prefs, key, goAsync())
+                handleDisconnected(context, prefs, key, goAsync(), deduplicator)
             }
         }
     }
 
-    private fun handleConnected(context: Context, prefs: AppPreferences, deviceKey: String) {
+    private fun handleConnected(
+        context: Context,
+        prefs: AppPreferences,
+        deviceKey: String,
+        deduplicator: BluetoothEventDeduplicator
+    ) {
         val now = SystemClock.elapsedRealtime()
         if (!deduplicator.shouldHandleConnect(deviceKey, now)) {
             Log.d(TAG, "중복 연결 이벤트 무시(같은 기기 짧은 시간 내 재수신)")
             return
         }
+        // v1.2.2: 같은 연결에서 ACL/A2DP/HEADSET 이벤트가 반복돼도 수동 중지 상태를 지우지 않는다.
+        // 수동 중지 해제는 실제 연결 해제(handleDisconnected)에서만 한다.
+        prefs.saveBtDeduplicatorSnapshot(deduplicator.snapshot())
         TeslaParkingCheckReceiver.cancelCheck(context)
-        // 새 연결(새 운전)에서는 이전의 수동 중지 상태를 풀어 자동 ON이 다시 동작하게 한다.
-        if (prefs.autoStartManualStop) prefs.autoStartManualStop = false
 
-        val action = BoardingAlertPolicy.onBoarding(
+        val decision = BoardingAlertPolicy.onConnectedEvent(
             autoAlertOnBoard = prefs.autoAlertsOnBoard,
             manualStopped = prefs.autoStartManualStop,
             alreadyOn = MyTeslaService.isRunning()
         )
-        if (action != BoardingAlertPolicy.BoardAction.TURN_ON_AND_START) return
+        if (!decision.shouldStartService) return
 
         if (!PermissionHelper.canAutoStart(context)) {
-            Log.w(TAG, "위치/백그라운드 위치 권한이 준비되지 않아 자동 시작을 건너뜁니다.")
+            Log.w(TAG, "위치/백그라운드 위치 권한이 준비되지 않아 자동 시작을 건너뛴다.")
             AutoStartNotifier.notifyMissingPermissions(context)
             return
         }
-        prefs.alertsEnabled = true
+        // v1.2.2: 서비스 시작이 실제로 성공했을 때만 알림 스위치를 ON으로 저장한다.
         if (AutoStartSupport.startServiceSafely(context, source = "BluetoothReceiver")) {
+            prefs.alertsEnabled = BoardingAlertPolicy.alertsEnabledAfterAutoStart(true)
             Log.i(TAG, "차량 블루투스 연결 감지: 알림 ON · 서비스 시작")
+        } else {
+            prefs.alertsEnabled = BoardingAlertPolicy.alertsEnabledAfterAutoStart(false)
+            Log.w(TAG, "차량 블루투스 연결 감지: 서비스 시작 실패 — 알림 OFF 유지")
         }
     }
 
@@ -112,7 +123,8 @@ class BluetoothReceiver : BroadcastReceiver() {
         context: Context,
         prefs: AppPreferences,
         deviceKey: String,
-        pendingResult: BroadcastReceiver.PendingResult? = null
+        pendingResult: BroadcastReceiver.PendingResult? = null,
+        deduplicator: BluetoothEventDeduplicator
     ) {
         val now = SystemClock.elapsedRealtime()
         if (!deduplicator.shouldHandleDisconnect(deviceKey, now)) {
@@ -120,8 +132,11 @@ class BluetoothReceiver : BroadcastReceiver() {
             pendingResult?.finish()
             return
         }
-        // 하차: 알림 OFF
-        prefs.alertsEnabled = BoardingAlertPolicy.onLeaving()
+        prefs.saveBtDeduplicatorSnapshot(deduplicator.snapshot())
+        // 하차: 알림 OFF, 수동 중지 상태 해제(다음 탑승부터 자동 ON 재허용).
+        val decision = BoardingAlertPolicy.onDisconnectedEvent()
+        prefs.alertsEnabled = decision.alertsEnabled
+        prefs.autoStartManualStop = decision.manualStopped
         if (MyTeslaService.isRunning()) {
             MyTeslaService.stop(context)
             Log.i(TAG, "차량 블루투스 연결 해제 감지: 알림 OFF · 서비스 중지")
@@ -158,6 +173,5 @@ class BluetoothReceiver : BroadcastReceiver() {
 
     companion object {
         private const val TAG = "BluetoothReceiver"
-        private val deduplicator = BluetoothEventDeduplicator()
     }
 }

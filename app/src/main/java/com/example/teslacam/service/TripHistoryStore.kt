@@ -37,22 +37,34 @@ class TripHistoryStore private constructor(context: Context) {
     }
 
     /**
-     * 주차 후 차량 상태 확인에서 얻은 종료 배터리%로 가장 최근 기록의 소모%를 보정한다.
-     * 최근 기록이 없거나 오래됐으면(기본 30분 초과) 아무 것도 하지 않는다.
+     * 주차 후 차량 상태 확인에서 얻은 종료 배터리%로 방금 끝난 주행 기록의 소모%를 보정한다.
+     * v1.2.2: 최신 기록을 무조건 덮어쓰지 않고, 최근 15분 안에 끝났고 아직 종료 배터리가 없는
+     * 기록만 보정한다. [notAfterMillis](하차 시각 + 여유)를 넘겨 그사이 새로 끝난 주행을 보호한다.
      */
     fun updateLatestBatteryEnd(
         batteryEndPercent: Int?,
         nowMillis: Long = System.currentTimeMillis(),
-        maxAgeMs: Long = 30L * 60L * 1000L
+        maxAgeMs: Long = TripHistoryCodec.BATTERY_END_WINDOW_MS,
+        notAfterMillis: Long? = null
     ): TripRecord? = synchronized(lock) {
         if (batteryEndPercent == null) return null
         val current = cached ?: readFromDisk()
-        val latest = current.firstOrNull() ?: return null
-        if (nowMillis - latest.endedAtMillis > maxAgeMs) return null
-        val updated = TripHistoryCodec.withLatestBatteryEnd(current, batteryEndPercent)
+        val target = TripHistoryCodec.selectBatteryEndTarget(
+            records = current,
+            nowMillis = nowMillis,
+            windowMs = maxAgeMs,
+            notAfterMillis = notAfterMillis
+        ) ?: return null
+        val updated = TripHistoryCodec.withLatestBatteryEnd(
+            records = current,
+            batteryEndPercent = batteryEndPercent,
+            nowMillis = nowMillis,
+            windowMs = maxAgeMs,
+            notAfterMillis = notAfterMillis
+        )
         cached = updated
         writeAtomically(TripHistoryCodec.toJson(updated))
-        updated.firstOrNull()
+        updated.firstOrNull { it.id == target.id }
     }
 
     fun clear() = synchronized(lock) {

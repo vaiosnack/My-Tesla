@@ -14,6 +14,7 @@ import android.view.View
 import android.widget.ArrayAdapter
 import android.widget.ImageButton
 import android.widget.LinearLayout
+import android.widget.SeekBar
 import android.widget.Spinner
 import android.widget.TextView
 import android.widget.Toast
@@ -38,9 +39,12 @@ import com.example.teslacam.service.MyTeslaService
 import com.example.teslacam.service.TripHistoryStore
 import com.example.teslacam.service.TripRecord
 import com.example.teslacam.service.TripTracker
+import com.example.teslacam.service.TtsEnginePolicy
 import com.example.teslacam.service.TtsFeedback
 import com.example.teslacam.service.TtsHelper
 import com.example.teslacam.service.TtsListener
+import com.example.teslacam.service.TtsSettings
+import com.example.teslacam.service.TtsVoiceSelector
 import com.example.teslacam.tesla.ApiStatus
 import com.example.teslacam.tesla.ParkingShareFormatter
 import com.example.teslacam.tesla.ParkingSnapshot
@@ -76,6 +80,7 @@ import java.util.Date
 import java.util.Locale
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
+import kotlin.math.roundToInt
 
 /**
  * 마이테슬라 메인 화면 — 하단 탭 3개(홈 / 설정 / 기록).
@@ -163,6 +168,14 @@ class MainActivity : AppCompatActivity() {
     private lateinit var etChargeThreshold: TextInputEditText
     private lateinit var btnSaveSettings: MaterialButton
     private lateinit var btnTeslaApi: MaterialButton
+    private lateinit var spinnerTtsEngine: Spinner
+    private lateinit var seekTtsRate: SeekBar
+    private lateinit var tvTtsRateValue: TextView
+    private lateinit var seekTtsPitch: SeekBar
+    private lateinit var tvTtsPitchValue: TextView
+    private lateinit var tvTtsVoice: TextView
+    private lateinit var btnSelectTtsVoice: MaterialButton
+    private lateinit var btnPreviewTts: MaterialButton
 
     // 기록
     private lateinit var tvRecordsEmpty: TextView
@@ -175,9 +188,19 @@ class MainActivity : AppCompatActivity() {
     private val handler = Handler(Looper.getMainLooper())
     private var ttsHelper: TtsHelper? = null
     private var briefingRunning = false
+    private var selectedTtsVoiceName: String = ""
+    private var pendingAfterTtsReady: (() -> Unit)? = null
 
     /** v1.2.1: TTS 준비·발화·오류 상태를 상태 줄에 그대로 보여 준다. */
     private val ttsListener = object : TtsListener {
+        override fun onTtsReady() {
+            runOnUi {
+                val action = pendingAfterTtsReady
+                pendingAfterTtsReady = null
+                action?.invoke()
+            }
+        }
+
         override fun onTtsQueued() {
             runOnUi { setCommandStatus(getString(R.string.briefing_status_queued), R.color.primary) }
         }
@@ -407,6 +430,14 @@ class MainActivity : AppCompatActivity() {
         etChargeThreshold = findViewById(R.id.etChargeThreshold)
         btnSaveSettings = findViewById(R.id.btnSaveSettings)
         btnTeslaApi = findViewById(R.id.btnTeslaApi)
+        spinnerTtsEngine = findViewById(R.id.spinnerTtsEngine)
+        seekTtsRate = findViewById(R.id.seekTtsRate)
+        tvTtsRateValue = findViewById(R.id.tvTtsRateValue)
+        seekTtsPitch = findViewById(R.id.seekTtsPitch)
+        tvTtsPitchValue = findViewById(R.id.tvTtsPitchValue)
+        tvTtsVoice = findViewById(R.id.tvTtsVoice)
+        btnSelectTtsVoice = findViewById(R.id.btnSelectTtsVoice)
+        btnPreviewTts = findViewById(R.id.btnPreviewTts)
 
         tvRecordsEmpty = findViewById(R.id.tvRecordsEmpty)
         recordsContainer = findViewById(R.id.recordsContainer)
@@ -572,7 +603,16 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun renderAlertState() {
-        val on = prefs.alertsEnabled
+        // v1.2.2: 알림 스위치 값과 실제 서비스 실행 상태가 어긋나지 않도록 맞춘다.
+        val synced = BoardingAlertPolicy.reconcileAlertsEnabled(
+            alertsEnabled = prefs.alertsEnabled,
+            serviceRunning = MyTeslaService.isRunning(),
+            startPending = MyTeslaService.isStartPending()
+        )
+        if (synced != prefs.alertsEnabled) {
+            prefs.alertsEnabled = synced
+        }
+        val on = synced
         suppressSwitchCallback = true
         switchAlert.isChecked = on
         suppressSwitchCallback = false
@@ -604,14 +644,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun turnAlertOn() {
         prefs.autoStartManualStop = false
-        prefs.alertsEnabled = BoardingAlertPolicy.onManualToggleToOn()
         val started = AutoStartSupport.startServiceSafely(
             this,
             source = "MainActivity",
             notifyOnFailure = false
         )
+        prefs.alertsEnabled = BoardingAlertPolicy.alertsEnabledAfterAutoStart(started)
         if (!started) {
-            prefs.alertsEnabled = false
             Toast.makeText(this, R.string.toast_service_start_failed, Toast.LENGTH_SHORT).show()
         }
         renderAlertState()
@@ -621,7 +660,7 @@ class MainActivity : AppCompatActivity() {
     private fun onUserTurnAlertOff() {
         prefs.alertsEnabled = BoardingAlertPolicy.onManualToggleToOff()
         prefs.autoStartManualStop = true
-        MyTeslaService.stop(this)
+        MyTeslaService.stopByUser(this)
         renderAlertState()
     }
 
@@ -634,8 +673,9 @@ class MainActivity : AppCompatActivity() {
             alreadyOn = MyTeslaService.isRunning()
         )
         if (action == BoardingAlertPolicy.BoardAction.TURN_ON_AND_START && PermissionHelper.canAutoStart(this)) {
-            prefs.alertsEnabled = true
-            AutoStartSupport.startServiceSafely(this, source = "MainActivity", notifyOnFailure = false)
+            // v1.2.2: 서비스 시작이 실제로 성공한 경우에만 알림 ON으로 저장한다.
+            val started = AutoStartSupport.startServiceSafely(this, source = "MainActivity", notifyOnFailure = false)
+            prefs.alertsEnabled = BoardingAlertPolicy.alertsEnabledAfterAutoStart(started)
             renderAlertState()
         }
     }
@@ -919,12 +959,18 @@ class MainActivity : AppCompatActivity() {
                     TtsFeedback.briefingStatus(BriefingStatusText.ready(result), muted),
                     if (muted) R.color.error else R.color.primary
                 )
-                val helper = ttsHelper ?: TtsHelper(applicationContext, ttsListener).also { ttsHelper = it }
-                helper.speak(
+                val helper = ensureTtsHelper()
+                helper.updateSettings(prefs.ttsSettings())
+                val spoken = helper.speak(
                     result.speech,
                     queueMode = TextToSpeech.QUEUE_FLUSH,
                     queueIfNotReady = true
                 )
+                // v1.2.2: 수동 브리핑도 실제로 발화가 시작되면 시각을 기록해
+                // 바로 출발해도 몇 초 뒤 자동 브리핑이 또 울리지 않게 한다.(수동 브리핑 자체는 쿨다운 없음)
+                if (spoken || helper.hasPendingOrActiveSpeech) {
+                    prefs.lastDepartureBriefingAtMillis = System.currentTimeMillis()
+                }
                 result.safetyWarning?.let { warn ->
                     com.example.teslacam.tesla.TeslaNotifier.notifySafety(this, warn)
                 }
@@ -954,6 +1000,144 @@ class MainActivity : AppCompatActivity() {
         }
         btnSaveSettings.setOnClickListener { saveSettings() }
         btnTeslaApi.setOnClickListener { showTeslaApiDialog() }
+        setupTtsSettings()
+    }
+
+    // ---------------------------------------------------------------------
+    // v1.2.2: TTS(음성) 설정 UI
+    // ---------------------------------------------------------------------
+
+    private fun setupTtsSettings() {
+        val engineLabels = listOf(
+            getString(R.string.settings_tts_engine_auto),
+            getString(R.string.settings_tts_engine_system),
+            getString(R.string.settings_tts_engine_google)
+        )
+        spinnerTtsEngine.adapter = ArrayAdapter(this, android.R.layout.simple_spinner_item, engineLabels).apply {
+            setDropDownViewResource(android.R.layout.simple_spinner_dropdown_item)
+        }
+        seekTtsRate.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                updateTtsValueLabels()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+        seekTtsPitch.setOnSeekBarChangeListener(object : SeekBar.OnSeekBarChangeListener {
+            override fun onProgressChanged(seekBar: SeekBar?, progress: Int, fromUser: Boolean) {
+                updateTtsValueLabels()
+            }
+            override fun onStartTrackingTouch(seekBar: SeekBar?) = Unit
+            override fun onStopTrackingTouch(seekBar: SeekBar?) = Unit
+        })
+        btnSelectTtsVoice.setOnClickListener { showTtsVoicePicker() }
+        btnPreviewTts.setOnClickListener { previewTtsWithCurrentSettings() }
+        updateTtsValueLabels()
+        updateTtsVoiceLabel()
+    }
+
+    private fun ttsRateFromProgress(progress: Int): Float =
+        TtsVoiceSelector.clampRate(TtsVoiceSelector.MIN_SPEECH_RATE + progress.coerceIn(0, 30) / 100f)
+
+    private fun ttsProgressFromRate(rate: Float): Int =
+        ((TtsVoiceSelector.clampRate(rate) - TtsVoiceSelector.MIN_SPEECH_RATE) * 100f).roundToInt().coerceIn(0, 30)
+
+    private fun ttsPitchFromProgress(progress: Int): Float =
+        TtsVoiceSelector.clampPitch(TtsVoiceSelector.MIN_PITCH + progress.coerceIn(0, 20) / 100f)
+
+    private fun ttsProgressFromPitch(pitch: Float): Int =
+        ((TtsVoiceSelector.clampPitch(pitch) - TtsVoiceSelector.MIN_PITCH) * 100f).roundToInt().coerceIn(0, 20)
+
+    private fun enginePreferenceFromIndex(index: Int): String = when (index) {
+        1 -> TtsEnginePolicy.PREF_SYSTEM
+        2 -> TtsEnginePolicy.GOOGLE_TTS_PACKAGE
+        else -> TtsEnginePolicy.PREF_AUTO
+    }
+
+    private fun engineIndexFromPreference(preference: String): Int = when (preference) {
+        TtsEnginePolicy.PREF_SYSTEM -> 1
+        TtsEnginePolicy.GOOGLE_TTS_PACKAGE -> 2
+        else -> 0
+    }
+
+    private fun currentUiTtsSettings(): TtsSettings = TtsSettings(
+        speechRate = ttsRateFromProgress(seekTtsRate.progress),
+        pitch = ttsPitchFromProgress(seekTtsPitch.progress),
+        voiceName = selectedTtsVoiceName,
+        enginePreference = enginePreferenceFromIndex(spinnerTtsEngine.selectedItemPosition)
+    )
+
+    private fun updateTtsValueLabels() {
+        tvTtsRateValue.text = String.format(Locale.US, "%.2f", ttsRateFromProgress(seekTtsRate.progress))
+        tvTtsPitchValue.text = String.format(Locale.US, "%.2f", ttsPitchFromProgress(seekTtsPitch.progress))
+    }
+
+    private fun updateTtsVoiceLabel() {
+        val chosen = selectedTtsVoiceName.trim()
+        tvTtsVoice.text = if (chosen.isEmpty()) {
+            getString(R.string.settings_tts_voice_auto)
+        } else {
+            chosen
+        }
+    }
+
+    private fun ensureTtsHelper(): TtsHelper =
+        ttsHelper ?: TtsHelper(applicationContext, ttsListener).also { ttsHelper = it }
+
+    private fun ttsVoiceLabel(voice: TtsVoiceSelector.VoiceCandidate): String {
+        val quality = when {
+            voice.quality >= TtsVoiceSelector.QUALITY_VERY_HIGH -> getString(R.string.settings_tts_quality_very_high)
+            voice.quality >= TtsVoiceSelector.QUALITY_HIGH -> getString(R.string.settings_tts_quality_high)
+            voice.quality >= TtsVoiceSelector.QUALITY_NORMAL -> getString(R.string.settings_tts_quality_normal)
+            else -> getString(R.string.settings_tts_quality_low)
+        }
+        val network = if (voice.requiresNetwork) {
+            getString(R.string.settings_tts_voice_network)
+        } else {
+            getString(R.string.settings_tts_voice_local)
+        }
+        return "${voice.name} · $quality · $network"
+    }
+
+    private fun showTtsVoicePicker() {
+        val helper = ensureTtsHelper()
+        val openPicker: () -> Unit = {
+            val voices = helper.koreanVoices()
+            if (voices.isEmpty()) {
+                Toast.makeText(this, R.string.settings_tts_voice_empty, Toast.LENGTH_LONG).show()
+            } else {
+                val labels = ArrayList<String>(voices.size + 1)
+                labels += getString(R.string.settings_tts_voice_auto)
+                voices.forEach { labels += ttsVoiceLabel(it) }
+                val currentIndex = voices.indexOfFirst { it.name == selectedTtsVoiceName }
+                val checked = if (selectedTtsVoiceName.isBlank()) 0 else currentIndex + 1
+                AlertDialog.Builder(this)
+                    .setTitle(R.string.settings_tts_voice_dialog_title)
+                    .setSingleChoiceItems(labels.toTypedArray(), checked) { dialog, which ->
+                        selectedTtsVoiceName = if (which == 0) "" else voices[which - 1].name
+                        updateTtsVoiceLabel()
+                        dialog.dismiss()
+                    }
+                    .setNegativeButton(R.string.action_cancel, null)
+                    .show()
+            }
+        }
+        if (helper.isReady) {
+            openPicker()
+        } else {
+            pendingAfterTtsReady = openPicker
+            Toast.makeText(this, R.string.briefing_status_queued, Toast.LENGTH_SHORT).show()
+        }
+    }
+
+    private fun previewTtsWithCurrentSettings() {
+        val helper = ensureTtsHelper()
+        helper.updateSettings(currentUiTtsSettings())
+        helper.speak(
+            getString(R.string.tts_preview_sample),
+            queueMode = TextToSpeech.QUEUE_FLUSH,
+            queueIfNotReady = true
+        )
     }
 
     private fun loadSettingsToUi() {
@@ -986,6 +1170,14 @@ class MainActivity : AppCompatActivity() {
         tilIceThreshold.error = null
         tilTpmsPsi.error = null
         tilChargeThreshold.error = null
+
+        val tts = prefs.ttsSettings()
+        spinnerTtsEngine.setSelection(engineIndexFromPreference(tts.enginePreference))
+        seekTtsRate.progress = ttsProgressFromRate(tts.speechRate)
+        seekTtsPitch.progress = ttsProgressFromPitch(tts.pitch)
+        selectedTtsVoiceName = tts.voiceName
+        updateTtsValueLabels()
+        updateTtsVoiceLabel()
     }
 
     private fun saveSettings() {
@@ -1024,6 +1216,9 @@ class MainActivity : AppCompatActivity() {
             R.id.btnModeManual -> BriefingTriggerMode.MANUAL
             else -> BriefingTriggerMode.DRIVE_START
         }
+        val ttsSettings = currentUiTtsSettings().clamped()
+        prefs.applyTtsSettings(ttsSettings)
+        ttsHelper?.updateSettings(ttsSettings)
         for (til in listOf(tilNewsCount, tilEconomyCount, tilIceThreshold, tilTpmsPsi, tilChargeThreshold)) til.error = null
         Toast.makeText(this, R.string.settings_saved_toast, Toast.LENGTH_SHORT).show()
     }

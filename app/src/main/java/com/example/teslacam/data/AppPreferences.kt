@@ -2,7 +2,11 @@ package com.example.teslacam.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import com.example.teslacam.service.TtsEnginePolicy
+import com.example.teslacam.service.TtsSettings
+import com.example.teslacam.service.TtsVoiceSelector
 import com.example.teslacam.tesla.TpmsUnitMigrator
+import com.example.teslacam.util.BluetoothEventDeduplicator
 import java.util.Locale
 
 /**
@@ -191,6 +195,76 @@ class AppPreferences(context: Context) {
         set(value) {
             prefs.edit().putBoolean(KEY_TESLA_WAKE_UP, value).apply()
         }
+
+    // ---------------------------------------------------------------------
+    // v1.2.2: TTS(음성) 설정 — 말하기 속도 · 피치 · 음성 · 엔진
+    // ---------------------------------------------------------------------
+
+    /** 말하기 속도(0.90~1.20). 기본 0.96. */
+    var ttsSpeechRate: Float
+        get() = TtsVoiceSelector.clampRate(prefs.getFloat(KEY_TTS_SPEECH_RATE, TtsVoiceSelector.DEFAULT_SPEECH_RATE))
+        set(value) {
+            prefs.edit().putFloat(KEY_TTS_SPEECH_RATE, TtsVoiceSelector.clampRate(value)).apply()
+        }
+
+    /** 목소리 톤(피치, 0.90~1.10). 기본 1.00. */
+    var ttsPitch: Float
+        get() = TtsVoiceSelector.clampPitch(prefs.getFloat(KEY_TTS_PITCH, TtsVoiceSelector.DEFAULT_PITCH))
+        set(value) {
+            prefs.edit().putFloat(KEY_TTS_PITCH, TtsVoiceSelector.clampPitch(value)).apply()
+        }
+
+    /** 사용자가 고른 한국어 음성 이름. 빈 문자열이면 자동 선택. */
+    var ttsVoiceName: String
+        get() = prefs.getString(KEY_TTS_VOICE_NAME, "").orEmpty().trim()
+        set(value) {
+            prefs.edit().putString(KEY_TTS_VOICE_NAME, value.trim()).apply()
+        }
+
+    /** TTS 엔진 선택: ""(자동, Google 우선) / "system"(시스템 기본) / 패키지명. */
+    var ttsEnginePreference: String
+        get() = prefs.getString(KEY_TTS_ENGINE_PREFERENCE, TtsEnginePolicy.PREF_AUTO).orEmpty().trim()
+        set(value) {
+            prefs.edit().putString(KEY_TTS_ENGINE_PREFERENCE, value.trim()).apply()
+        }
+
+    fun ttsSettings(): TtsSettings = TtsSettings(
+        speechRate = ttsSpeechRate,
+        pitch = ttsPitch,
+        voiceName = ttsVoiceName,
+        enginePreference = ttsEnginePreference
+    )
+
+    fun applyTtsSettings(settings: TtsSettings) {
+        val safe = settings.clamped()
+        prefs.edit()
+            .putFloat(KEY_TTS_SPEECH_RATE, safe.speechRate)
+            .putFloat(KEY_TTS_PITCH, safe.pitch)
+            .putString(KEY_TTS_VOICE_NAME, safe.voiceName)
+            .putString(KEY_TTS_ENGINE_PREFERENCE, safe.enginePreference)
+            .apply()
+    }
+
+    // ---------------------------------------------------------------------
+    // v1.2.2: 블루투스 연결/해제 이벤트 중복 방어 상태(프로세스 재시작에도 유지)
+    // ---------------------------------------------------------------------
+
+    fun loadBtDeduplicatorSnapshot(): BluetoothEventDeduplicator.Snapshot =
+        BluetoothEventDeduplicator.Snapshot(
+            lastConnectKey = prefs.getString(KEY_BT_DEDUP_CONNECT_KEY, null)?.takeIf { it.isNotEmpty() },
+            lastConnectAtMs = prefs.getLong(KEY_BT_DEDUP_CONNECT_AT, BluetoothEventDeduplicator.NONE),
+            lastDisconnectKey = prefs.getString(KEY_BT_DEDUP_DISCONNECT_KEY, null)?.takeIf { it.isNotEmpty() },
+            lastDisconnectAtMs = prefs.getLong(KEY_BT_DEDUP_DISCONNECT_AT, BluetoothEventDeduplicator.NONE)
+        )
+
+    fun saveBtDeduplicatorSnapshot(snapshot: BluetoothEventDeduplicator.Snapshot) {
+        prefs.edit()
+            .putString(KEY_BT_DEDUP_CONNECT_KEY, snapshot.lastConnectKey.orEmpty())
+            .putLong(KEY_BT_DEDUP_CONNECT_AT, snapshot.lastConnectAtMs)
+            .putString(KEY_BT_DEDUP_DISCONNECT_KEY, snapshot.lastDisconnectKey.orEmpty())
+            .putLong(KEY_BT_DEDUP_DISCONNECT_AT, snapshot.lastDisconnectAtMs)
+            .apply()
+    }
 
     // ---------------------------------------------------------------------
     // 블루투스 기기
@@ -441,6 +515,14 @@ class AppPreferences(context: Context) {
         private const val KEY_ICE_WARNING_ENABLED = "ice_warning_enabled"
         private const val KEY_ICE_WARNING_THRESHOLD_C = "ice_warning_threshold_c"
         private const val KEY_LAST_DEPARTURE_BRIEFING_AT = "last_departure_briefing_at"
+        private const val KEY_TTS_SPEECH_RATE = "tts_speech_rate"
+        private const val KEY_TTS_PITCH = "tts_pitch"
+        private const val KEY_TTS_VOICE_NAME = "tts_voice_name"
+        private const val KEY_TTS_ENGINE_PREFERENCE = "tts_engine_preference"
+        private const val KEY_BT_DEDUP_CONNECT_KEY = "bt_dedup_connect_key"
+        private const val KEY_BT_DEDUP_CONNECT_AT = "bt_dedup_connect_at"
+        private const val KEY_BT_DEDUP_DISCONNECT_KEY = "bt_dedup_disconnect_key"
+        private const val KEY_BT_DEDUP_DISCONNECT_AT = "bt_dedup_disconnect_at"
 
         const val DEFAULT_ICE_WARNING_THRESHOLD_C = 3.0f
         const val MIN_ICE_WARNING_THRESHOLD_C = -20.0f

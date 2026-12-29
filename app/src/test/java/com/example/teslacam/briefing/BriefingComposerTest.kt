@@ -13,7 +13,6 @@ class BriefingComposerTest {
         val speech = BriefingComposer.compose(
             BriefingInput(
                 vehicleBriefing = "차량 상태를 확인했습니다. 배터리 80퍼센트입니다.",
-                safetyWarning = "타이어 공기압 경고.",
                 iceWarning = "현재 기온 1도입니다. 도로 결빙과 블랙아이스에 주의하세요.",
                 weatherBriefing = "오늘 날씨는 맑음입니다.",
                 newsTitles = listOf("첫 뉴스", "둘째 뉴스"),
@@ -22,7 +21,6 @@ class BriefingComposerTest {
         )
         val expected = listOf(
             "차량 상태를 확인했습니다.",
-            "타이어 공기압 경고.",
             "도로 결빙",
             "오늘 날씨는 맑음입니다.",
             "최신 뉴스 2건입니다.",

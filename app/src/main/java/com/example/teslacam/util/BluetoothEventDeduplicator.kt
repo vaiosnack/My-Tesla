@@ -13,12 +13,21 @@ package com.example.teslacam.util
  *
  * 시각은 호출자가 넣어 주므로(프로덕션: `SystemClock.elapsedRealtime()`) JVM 단위 테스트에서
  * 가짜 시각으로 검증할 수 있다. 브로드캐스트 수신기는 이벤트마다 새 인스턴스가 만들어지므로
- * [BluetoothReceiver]가 companion object에 하나만 두고 공유한다.
+ * v1.2.2부터는 [Snapshot]으로 상태를 SharedPreferences에 저장해 프로세스가 재시작돼도
+ * 직전 중복 창(ACL/A2DP/HEADSET 연속 이벤트)이 유지되게 한다.
  */
 class BluetoothEventDeduplicator(
     private val connectWindowMs: Long = DEFAULT_CONNECT_WINDOW_MS,
     private val disconnectWindowMs: Long = DEFAULT_DISCONNECT_WINDOW_MS
 ) {
+    /** 프로세스 재시작에도 유지할 중복 방어 상태. */
+    data class Snapshot(
+        val lastConnectKey: String? = null,
+        val lastConnectAtMs: Long = NONE,
+        val lastDisconnectKey: String? = null,
+        val lastDisconnectAtMs: Long = NONE
+    )
+
     private var lastConnectKey: String? = null
     private var lastConnectAtMs: Long = NONE
     private var lastDisconnectKey: String? = null
@@ -67,6 +76,24 @@ class BluetoothEventDeduplicator(
         lastDisconnectAtMs = NONE
     }
 
+    /** 현재 상태를 저장할 수 있는 스냅샷으로 돌려준다. */
+    @Synchronized
+    fun snapshot(): Snapshot = Snapshot(
+        lastConnectKey = lastConnectKey,
+        lastConnectAtMs = lastConnectAtMs,
+        lastDisconnectKey = lastDisconnectKey,
+        lastDisconnectAtMs = lastDisconnectAtMs
+    )
+
+    /** 저장해 둔 스냅샷으로 상태를 복원한다. */
+    @Synchronized
+    fun restore(snapshot: Snapshot) {
+        lastConnectKey = snapshot.lastConnectKey
+        lastConnectAtMs = snapshot.lastConnectAtMs
+        lastDisconnectKey = snapshot.lastDisconnectKey
+        lastDisconnectAtMs = snapshot.lastDisconnectAtMs
+    }
+
     private fun isDuplicate(
         key: String,
         nowMs: Long,
@@ -87,6 +114,9 @@ class BluetoothEventDeduplicator(
         /** 같은 해제의 ACL·A2DP·HEADSET 이벤트를 하나로 묶는 창. */
         const val DEFAULT_DISCONNECT_WINDOW_MS = 10_000L
 
-        private const val NONE = Long.MIN_VALUE
+        private const val NONE_VALUE = Long.MIN_VALUE
+
+        /** 아직 기록이 없음을 뜻하는 시각 값. Snapshot 기본값과 SharedPreferences 저장에도 쓴다. */
+        const val NONE = NONE_VALUE
     }
 }

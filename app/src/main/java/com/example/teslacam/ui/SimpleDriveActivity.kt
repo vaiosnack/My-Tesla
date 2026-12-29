@@ -206,8 +206,16 @@ class SimpleDriveActivity : AppCompatActivity() {
     }
 
     private fun renderAlertButton() {
-        val on = prefs.alertsEnabled
-        btnAlert.setText(if (on) R.string.simple_btn_alert_stop else R.string.simple_btn_alert_start)
+        // v1.2.2: 알림 스위치 값과 실제 서비스 실행 상태를 맞춘다.
+        val synced = BoardingAlertPolicy.reconcileAlertsEnabled(
+            alertsEnabled = prefs.alertsEnabled,
+            serviceRunning = MyTeslaService.isRunning(),
+            startPending = MyTeslaService.isStartPending()
+        )
+        if (synced != prefs.alertsEnabled) {
+            prefs.alertsEnabled = synced
+        }
+        btnAlert.setText(if (synced) R.string.simple_btn_alert_stop else R.string.simple_btn_alert_start)
     }
 
     private fun runRemoteCommand(command: TeslaCommand) {
@@ -276,7 +284,7 @@ class SimpleDriveActivity : AppCompatActivity() {
         if (prefs.alertsEnabled) {
             prefs.alertsEnabled = BoardingAlertPolicy.onManualToggleToOff()
             prefs.autoStartManualStop = true
-            MyTeslaService.stop(this)
+            MyTeslaService.stopByUser(this)
             renderAlertButton()
             return
         }
@@ -296,10 +304,9 @@ class SimpleDriveActivity : AppCompatActivity() {
 
     private fun turnAlertOn() {
         prefs.autoStartManualStop = false
-        prefs.alertsEnabled = BoardingAlertPolicy.onManualToggleToOn()
         val started = AutoStartSupport.startServiceSafely(this, source = "SimpleDriveActivity", notifyOnFailure = false)
+        prefs.alertsEnabled = BoardingAlertPolicy.alertsEnabledAfterAutoStart(started)
         if (!started) {
-            prefs.alertsEnabled = false
             Toast.makeText(this, R.string.toast_service_start_failed, Toast.LENGTH_SHORT).show()
         }
         renderAlertButton()
@@ -339,11 +346,16 @@ class SimpleDriveActivity : AppCompatActivity() {
                     if (muted) R.color.simple_status_error else R.color.simple_accent
                 )
                 val helper = ttsHelper ?: TtsHelper(applicationContext, ttsListener).also { ttsHelper = it }
-                helper.speak(
+                helper.updateSettings(prefs.ttsSettings())
+                val spoken = helper.speak(
                     result.speech,
                     queueMode = TextToSpeech.QUEUE_FLUSH,
                     queueIfNotReady = true
                 )
+                // v1.2.2: 수동 브리핑이 실제로 발화를 시작하면 자동 브리핑 쿨다운 기준 시각을 기록한다.
+                if (spoken || helper.hasPendingOrActiveSpeech) {
+                    prefs.lastDepartureBriefingAtMillis = System.currentTimeMillis()
+                }
                 result.safetyWarning?.let { TeslaNotifier.notifySafety(this, it) }
             }
         }

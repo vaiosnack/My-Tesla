@@ -109,6 +109,28 @@
     <string name="settings_unit_celsius">°C</string>
     <string name="settings_unit_psi">psi</string>
     <string name="settings_unit_percent">%</string>
+
+    <!-- v1.2.2: 음성(TTS) 설정 -->
+    <string name="settings_tts_title">음성(TTS) 설정</string>
+    <string name="settings_tts_engine">음성 엔진</string>
+    <string name="settings_tts_engine_auto">자동 (Google TTS 우선)</string>
+    <string name="settings_tts_engine_system">시스템 기본</string>
+    <string name="settings_tts_engine_google">Google TTS</string>
+    <string name="settings_tts_rate">말하기 속도</string>
+    <string name="settings_tts_pitch">목소리 톤(피치)</string>
+    <string name="settings_tts_voice">음성</string>
+    <string name="settings_tts_voice_auto">자동 선택 (권장)</string>
+    <string name="settings_tts_voice_pick">음성 선택</string>
+    <string name="settings_tts_preview">미리 듣기</string>
+    <string name="settings_tts_voice_dialog_title">한국어 음성 선택</string>
+    <string name="settings_tts_voice_empty">사용 가능한 한국어 음성이 없어요. 음성 데이터를 설치해 주세요.</string>
+    <string name="settings_tts_voice_network">네트워크</string>
+    <string name="settings_tts_voice_local">오프라인</string>
+    <string name="settings_tts_quality_very_high">매우 높음</string>
+    <string name="settings_tts_quality_high">높음</string>
+    <string name="settings_tts_quality_normal">보통</string>
+    <string name="settings_tts_quality_low">낮음</string>
+    <string name="tts_preview_sample">차량 상태를 확인했습니다. 배터리 78퍼센트, 주행 가능 거리 약 350킬로미터입니다. 오늘도 안전 운전하세요.</string>
     <string name="settings_btn_save">저장</string>
     <string name="settings_btn_tesla_api">테슬라 API 설정</string>
     <string name="settings_saved_toast">저장했습니다</string>

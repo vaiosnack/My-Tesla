@@ -3,13 +3,13 @@ package com.example.teslacam.briefing
 /**
  * 브리핑 문장 조합(순수 Kotlin — JVM 단위 테스트 대상).
  *
- * 순서: ① 차량 상태(배터리·주행가능거리·타이어·열림 경고) → ② 결빙 주의 + 날씨
- *       → ③ 최신뉴스 → ④ 경제뉴스.
+ * 순서: ① 차량 상태(배터리·주행가능거리) → ② 결빙 주의 + 날씨 → ③ 최신뉴스 → ④ 경제뉴스.
+ * v1.2.2: 안전 경고(safetyWarning — 타이어 저압·문/트렁크 열림)는 브리핑 음성 문장에 합치지 않고
+ * 푸시 알림으로만 보낸다.
  * 비어 있는 항목(오프라인·타임아웃 등으로 얻지 못한 항목)은 조용히 건너뛰고, 남은 항목만 자연스럽게 이어 읽는다.
  */
 data class BriefingInput(
     val vehicleBriefing: String? = null,
-    val safetyWarning: String? = null,
     val iceWarning: String? = null,
     val weatherBriefing: String? = null,
     val newsTitles: List<String> = emptyList(),
@@ -24,7 +24,6 @@ object BriefingComposer {
     fun compose(input: BriefingInput): String {
         val parts = ArrayList<String>()
         input.vehicleBriefing?.takeIf { it.isNotBlank() }?.let { parts += it.trim() }
-        input.safetyWarning?.takeIf { it.isNotBlank() }?.let { parts += it.trim() }
         input.iceWarning?.takeIf { it.isNotBlank() }?.let { parts += it.trim() }
         input.weatherBriefing?.takeIf { it.isNotBlank() }?.let { parts += it.trim() }
         formatNewsBlock("최신 뉴스", input.newsTitles)?.let { parts += it }

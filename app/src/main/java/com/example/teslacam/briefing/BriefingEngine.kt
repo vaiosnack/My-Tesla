@@ -119,7 +119,6 @@ object BriefingEngine {
         val speech = BriefingComposer.compose(
             BriefingInput(
                 vehicleBriefing = vehicleBriefing,
-                safetyWarning = safetyWarning,
                 iceWarning = iceWarning,
                 weatherBriefing = weatherBriefing,
                 newsTitles = newsTitles,

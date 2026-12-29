@@ -93,9 +93,16 @@ class TeslaParkingCheckReceiver : BroadcastReceiver() {
             }
         }
 
-        // v1.4.0 ④: 방금 끝난 주행 기록의 종료 배터리%를 차량 상태로 보정한다.
+        // v1.4.0 ④ / v1.2.2: 방금 끝난 주행 기록의 종료 배터리%를 차량 상태로 보정한다.
+        // Doze 등으로 확인이 늦어져 그사이 새 주행이 기록됐을 수 있으므로,
+        // 하차 시각 이전(여유 60초 포함)에 끝난 기록만 대상으로 한다.
         try {
-            TripHistoryStore.getInstance(context).updateLatestBatteryEnd(data.batteryPercent)
+            val disconnectAt = existingSnapshot?.btDisconnectedAtMillis
+            TripHistoryStore.getInstance(context).updateLatestBatteryEnd(
+                batteryEndPercent = data.batteryPercent,
+                nowMillis = attemptAt,
+                notAfterMillis = disconnectAt?.let { it + TRIP_END_TOLERANCE_MS }
+            )
         } catch (e: Exception) {
             Log.w(TAG, "주행 기록 배터리 보정 실패: ${e.javaClass.simpleName}")
         }
@@ -129,6 +136,9 @@ class TeslaParkingCheckReceiver : BroadcastReceiver() {
 
         /** BT 연결 해제 후 차량 상태를 확인할 때까지의 지연(90초). */
         const val PARKING_CHECK_DELAY_MS = 90_000L
+
+        /** 하차 직후 서비스 onDestroy가 주행 기록을 쓴 시각 차이를 허용하는 여유(60초). */
+        private const val TRIP_END_TOLERANCE_MS = 60_000L
 
         private val executor = Executors.newSingleThreadExecutor()
 

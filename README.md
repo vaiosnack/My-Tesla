@@ -7,7 +7,7 @@
 
 - 패키지명: `com.example.teslacam` (기존 설치본 위 덮어쓰기 설치로 저장된 API 키·토큰 보존)
 - 버전: `versionName "1.0.0"`, `versionCode 11` (minSdk 26 / targetSdk 35)
-- 저장소: `https://github.com/vaiosnack/tesla-camera-alert` (`main`)
+- 저장소: `https://github.com/vaiosnack/My-Tesla` (`main`)
 
 ---
 

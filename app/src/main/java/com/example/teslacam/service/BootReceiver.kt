@@ -24,7 +24,12 @@ class BootReceiver : BroadcastReceiver() {
         if (!BluetoothConnectionChecker.isTargetDeviceConnected(context, prefs)) return
 
         // v1.2.2: 서비스 시작이 실제로 성공했을 때만 알림 스위치를 ON으로 저장한다.
-        val started = AutoStartSupport.startServiceSafely(context, source = "BootReceiver")
+        // v1.2.4: 재부팅 후에도 연결된 차량 BT를 확인했으므로 fromBtConnect=true로 시작한다.
+        val started = AutoStartSupport.startServiceSafely(
+            context,
+            source = "BootReceiver",
+            fromBtConnect = true
+        )
         prefs.alertsEnabled = BoardingAlertPolicy.alertsEnabledAfterAutoStart(started)
         if (started) {
             Log.i(TAG, "재부팅 후 연결된 차량 블루투스 감지: 알림 ON · 서비스 시작")

@@ -646,10 +646,13 @@ class MainActivity : AppCompatActivity() {
 
     private fun turnAlertOn() {
         prefs.autoStartManualStop = false
+        // v1.2.4: 차량 BT가 이미 연결돼 있으면 fromBtConnect=true로 알려 25초 폴백을 허용한다.
+        val btConnected = BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs)
         val started = AutoStartSupport.startServiceSafely(
             this,
             source = "MainActivity",
-            notifyOnFailure = false
+            notifyOnFailure = false,
+            fromBtConnect = btConnected
         )
         prefs.alertsEnabled = BoardingAlertPolicy.alertsEnabledAfterAutoStart(started)
         if (!started) {
@@ -676,7 +679,13 @@ class MainActivity : AppCompatActivity() {
         )
         if (action == BoardingAlertPolicy.BoardAction.TURN_ON_AND_START && PermissionHelper.canAutoStart(this)) {
             // v1.2.2: 서비스 시작이 실제로 성공한 경우에만 알림 ON으로 저장한다.
-            val started = AutoStartSupport.startServiceSafely(this, source = "MainActivity", notifyOnFailure = false)
+            // v1.2.4: 연결된 차량 BT를 확인했으므로 fromBtConnect=true로 시작한다.
+            val started = AutoStartSupport.startServiceSafely(
+                this,
+                source = "MainActivity",
+                notifyOnFailure = false,
+                fromBtConnect = true
+            )
             prefs.alertsEnabled = BoardingAlertPolicy.alertsEnabledAfterAutoStart(started)
             renderAlertState()
         }
@@ -963,16 +972,13 @@ class MainActivity : AppCompatActivity() {
                 )
                 val helper = ensureTtsHelper()
                 helper.updateSettings(prefs.ttsSettings())
-                val spoken = helper.speak(
+                helper.speak(
                     result.speech,
                     queueMode = TextToSpeech.QUEUE_FLUSH,
                     queueIfNotReady = true
                 )
-                // v1.2.2: 수동 브리핑도 실제로 발화가 시작되면 시각을 기록해
-                // 바로 출발해도 몇 초 뒤 자동 브리핑이 또 울리지 않게 한다.(수동 브리핑 자체는 쿨다운 없음)
-                if (spoken || helper.hasPendingOrActiveSpeech) {
-                    prefs.lastDepartureBriefingAtMillis = System.currentTimeMillis()
-                }
+                // v1.2.4: 수동 브리핑은 lastDepartureBriefingAtMillis(자동 브리핑 30분 쿨다운)를
+                // 갱신하지 않는다. 집에서 수동으로 들어 본 뒤 30분 안에 차에 타도 자동 브리핑이 울린다.
                 result.safetyWarning?.let { warn ->
                     com.example.teslacam.tesla.TeslaNotifier.notifySafety(this, warn)
                 }

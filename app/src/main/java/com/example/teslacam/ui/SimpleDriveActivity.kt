@@ -304,7 +304,14 @@ class SimpleDriveActivity : AppCompatActivity() {
 
     private fun turnAlertOn() {
         prefs.autoStartManualStop = false
-        val started = AutoStartSupport.startServiceSafely(this, source = "SimpleDriveActivity", notifyOnFailure = false)
+        // v1.2.4: 차량 BT가 이미 연결돼 있으면 fromBtConnect=true로 알려 25초 폴백을 허용한다.
+        val btConnected = com.example.teslacam.util.BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs)
+        val started = AutoStartSupport.startServiceSafely(
+            this,
+            source = "SimpleDriveActivity",
+            notifyOnFailure = false,
+            fromBtConnect = btConnected
+        )
         prefs.alertsEnabled = BoardingAlertPolicy.alertsEnabledAfterAutoStart(started)
         if (!started) {
             Toast.makeText(this, R.string.toast_service_start_failed, Toast.LENGTH_SHORT).show()
@@ -347,15 +354,13 @@ class SimpleDriveActivity : AppCompatActivity() {
                 )
                 val helper = ttsHelper ?: TtsHelper(applicationContext, ttsListener).also { ttsHelper = it }
                 helper.updateSettings(prefs.ttsSettings())
-                val spoken = helper.speak(
+                helper.speak(
                     result.speech,
                     queueMode = TextToSpeech.QUEUE_FLUSH,
                     queueIfNotReady = true
                 )
-                // v1.2.2: 수동 브리핑이 실제로 발화를 시작하면 자동 브리핑 쿨다운 기준 시각을 기록한다.
-                if (spoken || helper.hasPendingOrActiveSpeech) {
-                    prefs.lastDepartureBriefingAtMillis = System.currentTimeMillis()
-                }
+                // v1.2.4: 수동 브리핑은 lastDepartureBriefingAtMillis(자동 브리핑 30분 쿨다운)를
+                // 갱신하지 않는다. 수동으로 들어 본 직후 출발해도 자동 브리핑이 정상 동작한다.
                 result.safetyWarning?.let { TeslaNotifier.notifySafety(this, it) }
             }
         }

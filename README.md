@@ -1,4 +1,4 @@
-# 마이테슬라 (MyTesla) v1.2.3
+# 마이테슬라 (MyTesla) v1.2.4
 
 테슬라 차량(모델 Y 등)을 쓰는 운전자를 위한 **개인용 안드로이드 동반 앱**입니다.
 차량 블루투스에 탑승하면 알림이 자동으로 켜지고, 출발 순간에만 실시간으로
@@ -6,7 +6,7 @@
 하차하면 알림이 꺼지면서 **정확한 주차 위치**를 저장합니다.
 
 - 패키지명: `com.example.teslacam` (기존 설치본 위 덮어쓰기 설치로 저장된 API 키·토큰 보존)
-- 버전: `versionName "1.2.3"`, `versionCode 17` (minSdk 26 / targetSdk 35)
+- 버전: `versionName "1.2.4"`, `versionCode 18` (minSdk 26 / targetSdk 35)
 - 저장소: `https://github.com/vaiosnack/My-Tesla` (`main`)
 
 ---
@@ -104,7 +104,7 @@
 | `BT 연결 시` | 차량 BT 연결 직후 |
 | `수동` | 홈/운전 간편 화면의 `브리핑` 버튼 |
 
-자동 브리핑은 같은 출발에서 5분 쿨다운으로 중복 재생을 막습니다.
+자동 브리핑은 같은 출발에서 5분 쿨다운으로 중복 재생을 막습니다. (v1.2.2부터 30분, v1.2.4부터는 **실제 발화 요청이 성공했을 때만** 쿨다운 시각을 기록합니다.)
 
 ### 순서와 문장
 1. **차량 상태** — 배터리 %, 주행가능거리, 타이어 공기압(PSI), 문/트렁크/프렁크/창문 열림 경고, 타이어 저압 경고
@@ -204,6 +204,23 @@
 - **로컬 음성 폴백**: 고른 음성의 `setVoice`가 실패·예외(네트워크 음성 지연 포함)면 네트워크가 필요 없는 로컬 한국어 음성으로 즉시 폴백한다.
 - **단위 테스트**: `V123FixesTest` — 한국어 선행 필터·`defaultVoice` 1회 조회·한국어 없을 때 0회, 표시 정렬·로컬 폴백,
   속도/피치 변경 시 음성 재선택 생략, 음성/엔진 변경 분류, 엔진 세대 무효화(동시 재초기화 포함).
+
+### 4-5. v1.2.4 자동 브리핑이 안 나오던 버그 수정
+
+- **30분 쿨다운 선기록 제거**: `MyTeslaService.triggerAutoBriefing()`이 브리핑을 만들기 전에 `lastDepartureBriefingAtMillis`를 먼저 저장해,
+  생성 실패·빈 문장·TTS 거절 시에도 30분 동안 자동 브리핑이 통째로 막혔다.
+  이제 `AutoBriefingCoordinator`가 판단만 하고, `BriefingEngine.build()` 성공 후 **TTS 발화 요청이 실제로 성공(`spoken || hasPendingOrActiveSpeech`)했을 때만** 쿨다운 시각을 기록한다.
+  `DepartureBriefingGate`에 `markSpoken()`/`resetIfNotSpoken()`을 분리해 실패 시 같은 세션의 다음 트리거에서 재시도한다(성공 후에는 세션당 1회·30분 쿨다운 유지).
+- **수동 `브리핑`과 자동 쿨다운 분리**: 홈·운전 간편 화면의 수동 `[브리핑]`은 `lastDepartureBriefingAtMillis`를 갱신하지 않는다.
+  집에서 수동으로 들어 본 뒤 30분 안에 차에 타도 탑승·출발 자동 브리핑이 정상 발화한다.
+- **실제 BT 연결 사실 전달(`fromBtConnect`)**: `BluetoothReceiver`가 실제 차량 BT 연결 이벤트를 받으면 `AutoStartSupport.startServiceSafely(..., fromBtConnect = true)` → `MyTeslaService.start(context, fromBtConnect = true)`로 서비스에 전달한다.
+  연결 직후 A2DP/HEADSET 프로필 바인딩이 아직 끝나지 않아 `isTargetDeviceConnected()`가 false여도(`BtConnectSessionPolicy`), fromBtConnect 세션은 25초 폴백을 허용하고 BT 명시적 해제(`onDestroy`·`ACTION_STOP`) 전까지 재조회 false로 폴백 허용을 덮어쓰지 않는다.
+  `BootReceiver`, 앱을 열었을 때의 자동 ON, 스위치 수동 ON(차량 BT 연결 확인 시)도 `fromBtConnect=true`를 넘긴다.
+- **서비스 실행 중 BT 재연결 재무장**: 서비스가 이미 실행 중(`locationUpdatesStarted == true`)이어도 `ACTION_START`가 `fromBtConnect = true`로 들어오면 즉시 빠져나가지 않고,
+  「운전 시작」이면 감지를 다시 무장(폴백 허용), 「BT 연결 시」면 브리핑을 즉시 시도한다. `BluetoothReceiver`도 `ALREADY_ON`일 때 재무장 요청을 보낸다(같은 연결의 늦은 프로필 이벤트는 시각을 유지하고 폴백 허용만 보장).
+- **서비스 TTS 리스너**: `MyTeslaService`의 `TtsHelper`에 `TtsListener`를 연결해 준비·대기·시작·경고·오류를 `Log.i`/`Log.w`로 남긴다.
+- **단위 테스트**: `V124FixesTest` — 쿨다운 선기록 방지·실패 후 재시도·성공 후 세션 1회/30분, 수동 브리핑 후 자동 정상 동작,
+  fromBtConnect 폴백 허용 유지, 실행 중 fromBtConnect 재수신 재무장/BT_CONNECT 트리거.
 
 ---
 

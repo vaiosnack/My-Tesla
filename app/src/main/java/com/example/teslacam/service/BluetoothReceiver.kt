@@ -102,6 +102,21 @@ class BluetoothReceiver : BroadcastReceiver() {
             manualStopped = prefs.autoStartManualStop,
             alreadyOn = MyTeslaService.isRunning()
         )
+        if (decision.action == BoardingAlertPolicy.BoardAction.ALREADY_ON) {
+            // v1.2.4: 서비스가 이미 실행 중이어도 이번 차량 BT 연결을 서비스에 전달해
+            // 「운전 시작」 재무장 / 「BT 연결 시」 브리핑을 타게 한다.
+            if (PermissionHelper.canAutoStart(context)) {
+                val delivered = AutoStartSupport.startServiceSafely(
+                    context,
+                    source = "BluetoothReceiver",
+                    fromBtConnect = true
+                )
+                Log.i(TAG, "차량 블루투스 연결 감지: 서비스 실행 중 — BT 연결 재무장 요청(delivered=$delivered)")
+            } else {
+                Log.w(TAG, "차량 블루투스 연결 감지: 서비스 실행 중이지만 자동 시작 권한이 없어 재무장을 건너뛴다.")
+            }
+            return
+        }
         if (!decision.shouldStartService) return
 
         if (!PermissionHelper.canAutoStart(context)) {
@@ -110,7 +125,8 @@ class BluetoothReceiver : BroadcastReceiver() {
             return
         }
         // v1.2.2: 서비스 시작이 실제로 성공했을 때만 알림 스위치를 ON으로 저장한다.
-        if (AutoStartSupport.startServiceSafely(context, source = "BluetoothReceiver")) {
+        // v1.2.4: 실제 BT 연결 이벤트로 시작했음을 fromBtConnect=true로 전달한다.
+        if (AutoStartSupport.startServiceSafely(context, source = "BluetoothReceiver", fromBtConnect = true)) {
             prefs.alertsEnabled = BoardingAlertPolicy.alertsEnabledAfterAutoStart(true)
             Log.i(TAG, "차량 블루투스 연결 감지: 알림 ON · 서비스 시작")
         } else {

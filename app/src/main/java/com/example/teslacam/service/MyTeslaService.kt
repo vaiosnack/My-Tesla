@@ -22,7 +22,9 @@ import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
 import com.example.teslacam.R
+import com.example.teslacam.briefing.AutoBriefingCoordinator
 import com.example.teslacam.briefing.BriefingEngine
+import com.example.teslacam.briefing.BtConnectSessionPolicy
 import com.example.teslacam.briefing.DepartureBriefingGate
 import com.example.teslacam.briefing.DriveStartDetector
 import com.example.teslacam.data.AppPreferences
@@ -60,13 +62,29 @@ class MyTeslaService : Service() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val driveStartDetector = DriveStartDetector()
-    private val departureBriefingGate = DepartureBriefingGate(BRIEFING_COOLDOWN_MS)
+    private val autoBriefing = AutoBriefingCoordinator(DepartureBriefingGate(BRIEFING_COOLDOWN_MS))
     private var briefingExecutor: ExecutorService? = null
     private var locationUpdatesStarted = false
     private var foregroundStarted = false
     private var destroyed = false
     private var briefingInProgress = false
     private var manualStopRequested = false
+
+    /**
+     * v1.2.4: 이 서비스 세션이 실제 차량 BT 연결 이벤트(fromBtConnect=true)로 시작/알림됐는지.
+     * true면 BluetoothReceiver가 실제 BT 연결을 확인했다는 뜻이므로, A2DP/HEADSET 프로필 재조회가
+     * false여도 25초 폴백을 허용하고 BT 명시적 해제(onDestroy·ACTION_STOP) 전까지 유지한다.
+     */
+    private var btConnectOriginated = false
+
+    /** v1.2.4: 서비스 TTS 상태를 logcat으로도 남겨 무음 원인을 진단할 수 있게 한다. */
+    private val serviceTtsListener = object : TtsListener {
+        override fun onTtsReady() { Log.i(TAG, "TTS 준비 완료") }
+        override fun onTtsIssue(message: String) { Log.w(TAG, "TTS 상태 이상: $message") }
+        override fun onTtsQueued() { Log.i(TAG, "TTS 준비 전 — 발화 대기 등록") }
+        override fun onTtsStarted() { Log.i(TAG, "TTS 발화 시작") }
+        override fun onTtsError(message: String) { Log.w(TAG, "TTS 오류: $message") }
+    }
 
     private val locationCallback = object : LocationCallback() {
         override fun onLocationResult(locationResult: LocationResult) {
@@ -80,8 +98,8 @@ class MyTeslaService : Service() {
             if (destroyed) return
             val now = SystemClock.elapsedRealtime()
             if (driveStartDetector.isArmed && !driveStartDetector.hasTriggered) {
-                // v1.2.2: 25초 폴백은 실제 차량 BT가 연결된 경우에만 허용한다.
-                driveStartDetector.setFallbackAllowed(BluetoothConnectionChecker.isTargetDeviceConnected(this@MyTeslaService, prefs))
+                // v1.2.4: fromBtConnect 세션은 프로필 재조회가 false여도 폴백 허용을 유지한다.
+                refreshFallbackAllowed()
                 if (driveStartDetector.onTick(now)) {
                     triggerAutoBriefing()
                 }
@@ -94,7 +112,7 @@ class MyTeslaService : Service() {
         super.onCreate()
         running = true
         prefs = AppPreferences(this)
-        ttsHelper = TtsHelper(this)
+        ttsHelper = TtsHelper(this, serviceTtsListener)
         notificationManager = getSystemService(Context.NOTIFICATION_SERVICE) as NotificationManager
         fusedLocationClient = LocationServices.getFusedLocationProviderClient(this)
         tripTracker = TripTracker()
@@ -108,6 +126,7 @@ class MyTeslaService : Service() {
             ACTION_STOP -> {
                 // 사용자가 알림의 「중지」를 직접 누른 경우: 같은 연결이 유지되는 동안 자동으로 다시 켜지 않는다.
                 manualStopRequested = true
+                btConnectOriginated = false
                 prefs.autoStartManualStop = true
                 prefs.alertsEnabled = false
                 stopSelf()
@@ -127,7 +146,9 @@ class MyTeslaService : Service() {
             ACTION_START, null -> {
                 if (!ensureForeground()) return START_NOT_STICKY
                 prefs.alertsEnabled = true
-                begin()
+                // v1.2.4: BluetoothReceiver가 실제 차량 BT 연결 이벤트에서 보낸 요청인지 전달받는다.
+                val fromBtConnect = intent?.getBooleanExtra(EXTRA_FROM_BT_CONNECT, false) == true
+                begin(armDriveStart = true, fromBtConnect = fromBtConnect)
             }
             else -> {
                 if (!ensureForeground()) return START_NOT_STICKY
@@ -143,6 +164,7 @@ class MyTeslaService : Service() {
     override fun onDestroy() {
         destroyed = true
         running = false
+        btConnectOriginated = false
         val manualStop = manualStopRequested || manualStopRequestedStatic
         manualStopRequestedStatic = false
         // v1.2.2: 사용자가 수동으로 끈 경우 주행 중 좌표를 주차 위치로 덮어쓰지 않는다.
@@ -257,8 +279,18 @@ class MyTeslaService : Service() {
     // 시작
     // ---------------------------------------------------------------------
 
-    private fun begin(armDriveStart: Boolean = true) {
-        if (locationUpdatesStarted) return
+    private fun begin(armDriveStart: Boolean = true, fromBtConnect: Boolean = false) {
+        val btSessionPreviouslyActive = btConnectOriginated
+        if (fromBtConnect) btConnectOriginated = true
+        if (locationUpdatesStarted) {
+            // v1.2.4: 서비스가 이미 실행 중일 때 차량 BT 연결(fromBtConnect=true)이 다시 들어오면
+            // (앱에서 알림을 켜 둔 채 차에 타거나, 직전 하차 이벤트를 놓친 채 재연결)
+            // 즉시 빠져나가지 말고 재무장·BT_CONNECT 트리거 경로를 타게 한다.
+            if (armDriveStart && fromBtConnect) {
+                handleBtConnectWhileRunning(btSessionPreviouslyActive)
+            }
+            return
+        }
         if (!hasLocationPermission()) {
             Log.w(TAG, "위치 권한이 없어 서비스를 종료합니다.")
             stopSelf()
@@ -282,24 +314,65 @@ class MyTeslaService : Service() {
             tripTracker.start(System.currentTimeMillis(), cachedBattery)
         }
 
+        if (!armDriveStart) return
         val now = SystemClock.elapsedRealtime()
         when (prefs.briefingTriggerMode) {
             BriefingTriggerMode.BT_CONNECT -> triggerAutoBriefing()
             BriefingTriggerMode.DRIVE_START -> {
-                if (!armDriveStart) return
-                // v1.2.2: 서비스가 실행 중이면 「운전 시작」 감지를 무장하되, 25초 폴백은
-                // 실제 차량 BT가 연결돼 있을 때만 허용한다. BT가 끊겨 있으면 실제 주행 속도
-                // (>= 7km/h 유지) 또는 수동 브리핑으로만 동작한다.
-                val btConnected = BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs)
-                if (!btConnected) {
+                // v1.2.4: fromBtConnect로 시작됐으면 프로필 재조회가 false여도(바인딩 직후) 폴백을 허용한다.
+                val connectedNow = BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs)
+                val allowFallback = BtConnectSessionPolicy.fallbackAllowed(btConnectOriginated, connectedNow)
+                if (!allowFallback) {
                     Log.i(TAG, "차량 BT 연결이 확인되지 않아 운전 시작 감지를 무장하되 25초 폴백은 막습니다.")
                 }
-                driveStartDetector.arm(now, allowFallback = btConnected)
+                driveStartDetector.arm(now, allowFallback = allowFallback)
                 mainHandler.removeCallbacks(fallbackTick)
                 mainHandler.postDelayed(fallbackTick, FALLBACK_TICK_MS)
             }
             BriefingTriggerMode.MANUAL -> Unit
         }
+    }
+
+    /**
+     * v1.2.4: 서비스가 이미 실행 중인 상태에서 차량 BT 연결(fromBtConnect=true)이 다시 들어온 경우.
+     * 「운전 시작」이면 감지를 다시 무장하고, 「BT 연결 시」면 브리핑을 즉시 시도한다.
+     */
+    private fun handleBtConnectWhileRunning(btSessionPreviouslyActive: Boolean) {
+        val now = SystemClock.elapsedRealtime()
+        val action = BtConnectSessionPolicy.rearmAction(
+            mode = prefs.briefingTriggerMode,
+            alreadySpokenThisSession = autoBriefing.hasSpokenThisSession,
+            btConnectSessionActive = btSessionPreviouslyActive,
+            detectorArmed = driveStartDetector.isArmed,
+            detectorTriggered = driveStartDetector.hasTriggered
+        )
+        when (action) {
+            BtConnectSessionPolicy.RearmAction.TRIGGER_NOW -> {
+                Log.i(TAG, "실행 중 서비스에 차량 BT 연결 수신 — BT 연결 브리핑 트리거")
+                triggerAutoBriefing()
+            }
+            BtConnectSessionPolicy.RearmAction.ARM -> {
+                Log.i(TAG, "실행 중 서비스에 차량 BT 연결 수신 — 운전 시작 감지 재무장(폴백 허용)")
+                driveStartDetector.arm(now, allowFallback = true)
+                mainHandler.removeCallbacks(fallbackTick)
+                mainHandler.postDelayed(fallbackTick, FALLBACK_TICK_MS)
+            }
+            BtConnectSessionPolicy.RearmAction.ENSURE_FALLBACK -> {
+                // 같은 연결의 늦은 프로필 이벤트 — 무장 시각은 유지하고 폴백 허용만 보장한다.
+                driveStartDetector.setFallbackAllowed(true)
+            }
+            BtConnectSessionPolicy.RearmAction.NONE -> {
+                Log.i(TAG, "실행 중 서비스 차량 BT 연결 수신 — 추가 재무장 없음(수동 모드 또는 이미 발화)")
+            }
+        }
+    }
+
+    /** v1.2.4: 프로필 재조회 결과로 폴백 허용 여부를 갱신한다. fromBtConnect 세션은 유지한다. */
+    private fun refreshFallbackAllowed() {
+        val connectedNow = BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs)
+        driveStartDetector.setFallbackAllowed(
+            BtConnectSessionPolicy.fallbackAllowed(btConnectOriginated, connectedNow)
+        )
     }
 
     private fun handleLocation(location: Location) {
@@ -321,7 +394,7 @@ class MyTeslaService : Service() {
         if (prefs.briefingTriggerMode == BriefingTriggerMode.DRIVE_START &&
             driveStartDetector.isArmed && !driveStartDetector.hasTriggered
         ) {
-            driveStartDetector.setFallbackAllowed(BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs))
+            refreshFallbackAllowed()
             if (driveStartDetector.onLocation(speedKmh, SystemClock.elapsedRealtime())) {
                 triggerAutoBriefing()
             }
@@ -339,7 +412,7 @@ class MyTeslaService : Service() {
      */
     private fun triggerAutoBriefing() {
         val nowWall = System.currentTimeMillis()
-        when (departureBriefingGate.decide(nowWall, prefs.lastDepartureBriefingAtMillis)) {
+        when (autoBriefing.decide(nowWall, prefs.lastDepartureBriefingAtMillis)) {
             DepartureBriefingGate.Decision.SPEAK -> Unit
             DepartureBriefingGate.Decision.SKIP_ALREADY_SPOKEN -> {
                 Log.i(TAG, "이번 주행에서 자동 브리핑은 이미 처리되어 건너뜀")
@@ -350,18 +423,27 @@ class MyTeslaService : Service() {
                 return
             }
         }
-        prefs.lastDepartureBriefingAtMillis = nowWall
-        runBriefing()
+        // v1.2.4: 여기서 쿨다운 시각을 미리 기록하지 않는다. 실제 TTS 발화 요청이 성공해야만
+        // runBriefing(auto = true)이 기록하므로, 생성 실패·빈 문장·TTS 거절 시 다음 트리거에서 재시도된다.
+        runBriefing(auto = true)
     }
 
-    /** 사용자가 직접 누른 수동 브리핑 — 쿨다운과 무관하게 즉시 실행한다. */
+    /** 사용자가 직접 누른 수동 브리핑 — 쿨다운·자동 브리핑 세션 상태와 무관하게 즉시 실행한다. */
     private fun triggerManualBriefing() {
-        runBriefing()
+        // v1.2.4: 수동 브리핑은 lastDepartureBriefingAtMillis·자동 브리핑 게이트를 건드리지 않는다.
+        runBriefing(auto = false)
     }
 
-    private fun runBriefing() {
-        if (briefingInProgress || destroyed) return
-        val executor = briefingExecutor ?: return
+    private fun runBriefing(auto: Boolean) {
+        if (briefingInProgress || destroyed) {
+            if (auto) completeAutoBriefing(false)
+            return
+        }
+        val executor = briefingExecutor
+        if (executor == null) {
+            if (auto) completeAutoBriefing(false)
+            return
+        }
         briefingInProgress = true
         executor.execute {
             val result = try {
@@ -375,6 +457,7 @@ class MyTeslaService : Service() {
                 if (destroyed) return@post
                 if (result == null) {
                     Log.w(TAG, "브리핑 생성 결과가 없어 발화하지 않음")
+                    if (auto) completeAutoBriefing(false)
                     return@post
                 }
                 if (result.hasSpeech) {
@@ -384,18 +467,45 @@ class MyTeslaService : Service() {
                         queueMode = TextToSpeech.QUEUE_FLUSH,
                         queueIfNotReady = true
                     )
-                    // v1.2.2: 실제 발화가 시작(또는 대기 등록)됐을 때만 시각을 기록한다.
-                    // 수동 브리핑 직후 출발해도 몇 초 뒤 자동 브리핑이 또 울리지 않게 한다.
-                    if (spoken || ttsHelper.hasPendingOrActiveSpeech) {
-                        prefs.lastDepartureBriefingAtMillis = System.currentTimeMillis()
+                    val speechRequested = spoken || ttsHelper.hasPendingOrActiveSpeech
+                    if (auto) {
+                        // v1.2.4: 실제 발화 요청이 성공했을 때만 30분 쿨다운 시각을 기록한다.
+                        // 실패하면 시각을 남기지 않고 같은 세션의 다음 트리거에서 다시 시도한다.
+                        val recordedAt = completeAutoBriefing(speechRequested)
+                        if (recordedAt != null) {
+                            prefs.lastDepartureBriefingAtMillis = recordedAt
+                        }
                     }
-                    Log.i(TAG, "브리핑 발화 요청: started=$spoken, sources=${result.sourceSummary}")
+                    Log.i(TAG, "브리핑 발화 요청(auto=$auto): started=$spoken, pending=${ttsHelper.hasPendingOrActiveSpeech}, sources=${result.sourceSummary}")
                 } else {
                     Log.w(TAG, "브리핑 문장이 비어 있어 발화하지 않음")
+                    if (auto) completeAutoBriefing(false)
                 }
                 result.safetyWarning?.let { TeslaNotifier.notifySafety(this, it) }
             }
         }
+    }
+
+    /**
+     * v1.2.4: 자동 브리핑 시도의 성공/실패를 게이트와 쿨다운에 반영한다.
+     * 성공 시에만 쿨다운 시각(ms)을 돌려주고, 실패 시에는 게이트를 다시 열어 재시도할 수 있게 한 뒤
+     * 「운전 시작」 모드에서는 감지를 다시 무장해 다음 폴백/주행 속도에서 다시 시도한다.
+     */
+    private fun completeAutoBriefing(speechRequested: Boolean): Long? {
+        val recordedAt = autoBriefing.completeAttempt(speechRequested, System.currentTimeMillis())
+        if (recordedAt == null && !destroyed &&
+            prefs.briefingTriggerMode == BriefingTriggerMode.DRIVE_START &&
+            driveStartDetector.isArmed
+        ) {
+            val now = SystemClock.elapsedRealtime()
+            val connectedNow = BluetoothConnectionChecker.isTargetDeviceConnected(this, prefs)
+            val allowFallback = BtConnectSessionPolicy.fallbackAllowed(btConnectOriginated, connectedNow)
+            driveStartDetector.arm(now, allowFallback = allowFallback)
+            mainHandler.removeCallbacks(fallbackTick)
+            mainHandler.postDelayed(fallbackTick, FALLBACK_TICK_MS)
+            Log.i(TAG, "자동 브리핑 실패 — 운전 시작 감지 재무장(폴백 허용=$allowFallback)")
+        }
+        return recordedAt
     }
 
     private fun hasLocationPermission(): Boolean =
@@ -409,6 +519,9 @@ class MyTeslaService : Service() {
         const val ACTION_STOP = "com.example.teslacam.action.STOP"
         const val ACTION_BRIEFING = "com.example.teslacam.action.BRIEFING"
         const val ACTION_REFRESH_NOTIFICATION = "com.example.teslacam.action.REFRESH_NOTIFICATION"
+
+        /** v1.2.4: 실제 차량 BT 연결 이벤트(BluetoothReceiver)에서 보낸 시작 요청임을 알리는 extra. */
+        const val EXTRA_FROM_BT_CONNECT = "com.example.teslacam.extra.FROM_BT_CONNECT"
 
         private const val CHANNEL_ID = "mytesla_alert_channel"
         private const val NOTIFICATION_ID = 1001
@@ -444,9 +557,11 @@ class MyTeslaService : Service() {
             return elapsed in 0..START_PENDING_WINDOW_MS
         }
 
-        fun start(context: Context) {
+        fun start(context: Context, fromBtConnect: Boolean = false) {
             startRequestedAtMs = SystemClock.elapsedRealtime()
-            val intent = Intent(context, MyTeslaService::class.java).setAction(ACTION_START)
+            val intent = Intent(context, MyTeslaService::class.java)
+                .setAction(ACTION_START)
+                .putExtra(EXTRA_FROM_BT_CONNECT, fromBtConnect)
             ContextCompat.startForegroundService(context, intent)
         }
 

@@ -1,4 +1,4 @@
-# 마이테슬라 (MyTesla) v1.2.4
+# 마이테슬라 (MyTesla) v1.2.5
 
 테슬라 차량(모델 Y 등)을 쓰는 운전자를 위한 **개인용 안드로이드 동반 앱**입니다.
 차량 블루투스에 탑승하면 알림이 자동으로 켜지고, 출발 순간에만 실시간으로
@@ -6,7 +6,7 @@
 하차하면 알림이 꺼지면서 **정확한 주차 위치**를 저장합니다.
 
 - 패키지명: `com.example.teslacam` (기존 설치본 위 덮어쓰기 설치로 저장된 API 키·토큰 보존)
-- 버전: `versionName "1.2.4"`, `versionCode 18` (minSdk 26 / targetSdk 35)
+- 버전: `versionName "1.2.5"`, `versionCode 19` (minSdk 26 / targetSdk 35)
 - 저장소: `https://github.com/vaiosnack/My-Tesla` (`main`)
 
 ---
@@ -89,6 +89,8 @@
   - 사용자가 직접 끈 상태(`autoStartManualStop`)는 같은 연결이 유지되는 동안 존중합니다(새 연결에서 해제).
   - 앱을 열었을 때(`MainActivity.onResume`) 이미 차량 블루투스가 연결돼 있고 수동 중지 상태가 아니면 알림 ON.
 - 블루투스 **최종 해제** 시 **자동으로 알림 OFF** + 서비스 종료 + 주차 위치 저장(아래 4번).
+- v1.2.5: 차량 블루투스가 연결될 때마다(1회성이 아니라 연결 → 해제 → 재연결 마다) **푸시 알림(헤드업 배너)**과 **음성 안내**("차량 블루투스가 연결되었습니다.")를 냅니다.
+  알림 자동 ON/OFF·수동 중지·권한 상태와 무관하며, 같은 연결의 ACL/A2DP/HEADSET 연속 중복만 5초 창으로 걸러 냅니다.
 - 규칙은 순수 클래스 `BoardingAlertPolicy`로 분리해 단위 테스트로 검증합니다.
 
 ---
@@ -222,6 +224,28 @@
 - **단위 테스트**: `V124FixesTest` — 쿨다운 선기록 방지·실패 후 재시도·성공 후 세션 1회/30분, 수동 브리핑 후 자동 정상 동작,
   fromBtConnect 폴백 허용 유지, 실행 중 fromBtConnect 재수신 재무장/BT_CONNECT 트리거.
 
+### 4-6. v1.2.5 차량 블루투스 연결 알림 + 음성 안내
+
+- **매 연결마다 푸시 알림**: `BluetoothReceiver.handleConnected()`가 `BluetoothEventDeduplicator.shouldHandleConnect()`를 통과한 직후
+  `AutoStartNotifier.notifyBtConnected(context, 기기명)`을 호출합니다. 알림 자동 ON/OFF·수동 중지·권한 부족·서비스 실행 여부와 무관하게
+  매 연결마다 표시하며, 60초 같은 별도 반복 차단은 두지 않습니다(같은 연결의 ACL/A2DP/HEADSET 연속 중복만 5초 창으로 필터).
+  - 전용 채널 `bt_connected_channel`(`IMPORTANCE_HIGH` — 헤드업 배너·기본 소리/진동), 전용 ID `2012`(권한 안내 `2010`과 분리),
+    `setOnlyAlertOnce(false)`라 재연결 시마다 다시 울립니다. 탭하면 `MainActivity`가 열립니다.
+  - 문구: 제목 `차량 블루투스 연결됨`, 내용 `{기기명}에 연결됐어요.` — 기기명은 실제 연결 기기 이름 → 설정 키워드 → `차량 블루투스` 순.
+  - `POST_NOTIFICATIONS` 권한이 없으면 로그만 남기고 안전하게 넘어갑니다.
+- **매 연결마다 음성 안내**: `차량 블루투스가 연결되었습니다.`를 기존 `TtsHelper`(설정의 음성·속도·피치·볼륨, `USAGE_MEDIA` 스트림)로 말합니다.
+  A2DP 연결 직후 차량 오디오 라우팅을 기다리도록 1.2초(`BtConnectAnnouncePolicy.ANNOUNCE_DELAY_MS`) 지연 뒤 발화합니다.
+  - **서비스 경로**: `BluetoothReceiver`가 `AutoStartSupport.startServiceSafely(..., fromBtConnect = true, announceBtConnect = true)`로 서비스를
+    시작하거나 이미 실행 중인 서비스에 전달하면 **서비스의 TtsHelper만** 발화합니다(새 extra `EXTRA_ANNOUNCE_BT_CONNECT` — 앱 열기·재부팅의
+    `fromBtConnect=true`와 분리해 새 연결이 아닌 경우에는 안내하지 않음).
+  - **Receiver fallback 경로**: `autoAlertsOnBoard=false`·`manualStopped=true`·`canAutoStart=false`·서비스 시작 실패처럼 서비스가 맡지 못하면
+    Receiver가 `goAsync()`로 짧게 `TtsHelper`를 초기화해 발화하고, 완료·오류·최대 8초 타임아웃(`RECEIVER_TIMEOUT_MS`)에 반드시 `shutdown()` 후
+    `pendingResult.finish()`합니다. 서비스로 전달된 연결에서는 fallback이 돌지 않아 한 연결에서 두 번 말하지 않습니다.
+  - **브리핑과 조율**: `BT_CONNECT` 자동 브리핑이 같은 순간 준비되면 연결 안내를 먼저 큐에 넣고 브리핑은 `QUEUE_ADD`로 이어 말해
+    `QUEUE_FLUSH`가 안내를 자르지 않게 합니다. 엔진 초기화 전 대기도 `TtsHelper`가 목록으로 보관해 안내 뒤에 브리핑을 순서대로 발화합니다.
+- **단위 테스트**: `V125FixesTest` + `BluetoothEventDeduplicatorTest` — 전용 채널/ID, 기기명 선택, 실행 주체 분기, 지연·타임아웃·안내 창 경계,
+  extra 키 분리, 연결 → 중복 → 해제 → 재연결 → 해제 → 재연결에서 매 연결 정확히 1회 통과.
+
 ---
 
 ## 5. 주차 위치 정확도 설계 (`ParkingLocationSelector`)
@@ -281,6 +305,7 @@ app/src/main/java/com/example/teslacam/
               BackupCodec · BackupManager
   service/    MyTeslaService · BluetoothReceiver · BootReceiver · AutoStartSupport/Notifier
               TtsHelper · TripTracker · TripHistoryStore · WeatherBriefing · WeatherClient
+              BtConnectAnnouncePolicy
   tesla/      TeslaRepository · TeslaHttpClient · TeslaAuthManager · TeslaSecureStore · TeslaDataParser
               TeslaModels · TeslaApiConfig · TeslaRemoteCommands · TeslaStatusScreenFormatter · TeslaEndpoints
               ParkingLocationSelector · ParkingSnapshotHelper · TeslaParkingCheckReceiver

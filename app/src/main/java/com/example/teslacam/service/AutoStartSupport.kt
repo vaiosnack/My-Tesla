@@ -31,17 +31,24 @@ object AutoStartSupport {
      * @param notifyOnFailure 백그라운드에서 조용히 실패하면 사용자가 이유를 모르므로 true면 안내 알림을 띄운다.
      *                        (화면이 열려 있는 MainActivity에서는 토스트로 대신 안내하도록 false를 넘긴다.)
      * @param fromBtConnect 실제 차량 BT 연결 이벤트(또는 연결 확인)로 시작한다는 표시.
+     * @param announceBtConnect v1.2.5: dedupe를 통과한 실제 차량 BT 연결 이벤트(BluetoothReceiver)라서
+     *                           서비스 TtsHelper로 연결 음성 안내까지 발화하라는 표시.
      * @return 시작 요청을 보냈으면 true, 실패하면 false.
      */
     fun startServiceSafely(
         context: Context,
         source: String,
         notifyOnFailure: Boolean = true,
-        fromBtConnect: Boolean = false
+        fromBtConnect: Boolean = false,
+        announceBtConnect: Boolean = false
     ): Boolean {
         if (MyTeslaService.isRunning() && !fromBtConnect) return true
         return try {
-            MyTeslaService.start(context, fromBtConnect = fromBtConnect)
+            MyTeslaService.start(
+                context,
+                fromBtConnect = fromBtConnect,
+                announceBtConnect = announceBtConnect
+            )
             if (fromBtConnect) {
                 Log.i(TAG, "포그라운드 알림 서비스 시작/BT 재무장 요청($source)")
             } else {

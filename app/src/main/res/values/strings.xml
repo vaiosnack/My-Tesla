@@ -213,6 +213,13 @@
     <string name="auto_start_missing_permission_title">권한이 필요합니다</string>
     <string name="auto_start_missing_permission_message">차량 블루투스 연결을 감지했지만 자동으로 켜지지 못했습니다. 위치를 「항상 허용」으로 설정하고 배터리 최적화 예외를 확인해 주세요.</string>
 
+    <!-- v1.2.5: 차량 블루투스 연결 알림 · 음성 안내 -->
+    <string name="bt_connected_channel_name">차량 블루투스 연결 알림</string>
+    <string name="bt_connected_channel_description">차량 블루투스가 연결될 때마다 알려 줍니다.</string>
+    <string name="bt_connected_notification_title">차량 블루투스 연결됨</string>
+    <string name="bt_connected_notification_message_format">%1$s에 연결됐어요.</string>
+    <string name="bt_connected_tts_message">차량 블루투스가 연결되었습니다.</string>
+
     <string name="tesla_safety_channel_name">차량 안전 경고</string>
     <string name="tesla_safety_channel_description">타이어 저압·문/창문 열림 등 차량 안전 경고</string>
     <string name="tesla_safety_notification_title">마이테슬라 안전 경고</string>

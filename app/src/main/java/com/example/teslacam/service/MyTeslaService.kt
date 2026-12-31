@@ -77,6 +77,20 @@ class MyTeslaService : Service() {
      */
     private var btConnectOriginated = false
 
+    /**
+     * v1.2.5: 차량 BT 연결 음성 안내 예약 상태.
+     * [btAnnouncementRequestedAtMs]는 이번 연결에서 안내를 요청한 시각(없으면 0)로,
+     * 이 창 안에 준비되는 브리핑은 QUEUE_ADD로 이어 말해 안내를 자르지 않는다.
+     */
+    private var btAnnouncementScheduled = false
+    private var btAnnouncementRequestedAtMs = 0L
+
+    private val btAnnouncementRunnable = Runnable {
+        btAnnouncementScheduled = false
+        if (destroyed) return@Runnable
+        speakBtAnnouncementNow()
+    }
+
     /** v1.2.4: 서비스 TTS 상태를 logcat으로도 남겨 무음 원인을 진단할 수 있게 한다. */
     private val serviceTtsListener = object : TtsListener {
         override fun onTtsReady() { Log.i(TAG, "TTS 준비 완료") }
@@ -148,7 +162,10 @@ class MyTeslaService : Service() {
                 prefs.alertsEnabled = true
                 // v1.2.4: BluetoothReceiver가 실제 차량 BT 연결 이벤트에서 보낸 요청인지 전달받는다.
                 val fromBtConnect = intent?.getBooleanExtra(EXTRA_FROM_BT_CONNECT, false) == true
-                begin(armDriveStart = true, fromBtConnect = fromBtConnect)
+                // v1.2.5: 실제 BT 연결 이벤트(BluetoothReceiver)가 보낸 요청일 때만 연결 음성 안내를 낸다.
+                // (BootReceiver·앱 열기·스위치 ON의 fromBtConnect=true는 새 연결이 아니므로 안내하지 않는다.)
+                val announceBtConnect = intent?.getBooleanExtra(EXTRA_ANNOUNCE_BT_CONNECT, false) == true
+                begin(armDriveStart = true, fromBtConnect = fromBtConnect, announceBtConnect = announceBtConnect)
             }
             else -> {
                 if (!ensureForeground()) return START_NOT_STICKY
@@ -165,6 +182,8 @@ class MyTeslaService : Service() {
         destroyed = true
         running = false
         btConnectOriginated = false
+        btAnnouncementScheduled = false
+        btAnnouncementRequestedAtMs = 0L
         val manualStop = manualStopRequested || manualStopRequestedStatic
         manualStopRequestedStatic = false
         // v1.2.2: 사용자가 수동으로 끈 경우 주행 중 좌표를 주차 위치로 덮어쓰지 않는다.
@@ -279,9 +298,16 @@ class MyTeslaService : Service() {
     // 시작
     // ---------------------------------------------------------------------
 
-    private fun begin(armDriveStart: Boolean = true, fromBtConnect: Boolean = false) {
+    private fun begin(
+        armDriveStart: Boolean = true,
+        fromBtConnect: Boolean = false,
+        announceBtConnect: Boolean = false
+    ) {
         val btSessionPreviouslyActive = btConnectOriginated
         if (fromBtConnect) btConnectOriginated = true
+        // v1.2.5: dedupe를 통과한 실제 차량 BT 연결마다 음성 안내를 한 번 예약한다.
+        // 서비스가 새로 시작되든 이미 실행 중이든(fromBtConnect 재수신) 동일하게 발화한다.
+        if (announceBtConnect) scheduleBtConnectedAnnouncement()
         if (locationUpdatesStarted) {
             // v1.2.4: 서비스가 이미 실행 중일 때 차량 BT 연결(fromBtConnect=true)이 다시 들어오면
             // (앱에서 알림을 켜 둔 채 차에 타거나, 직전 하차 이벤트를 놓친 채 재연결)
@@ -462,9 +488,17 @@ class MyTeslaService : Service() {
                 }
                 if (result.hasSpeech) {
                     ttsHelper.updateSettings(prefs.ttsSettings())
+                    // v1.2.5: BT 연결 안내가 방금 요청됐으면 안내를 먼저 큐에 넣고
+                    // 브리핑은 QUEUE_ADD로 이어 말해 안내가 잘리지 않게 한다.
+                    val queueAfterAnnouncement = prepareQueueAfterBtAnnouncement()
+                    val queueMode = if (queueAfterAnnouncement) {
+                        TextToSpeech.QUEUE_ADD
+                    } else {
+                        TextToSpeech.QUEUE_FLUSH
+                    }
                     val spoken = ttsHelper.speak(
                         result.speech,
-                        queueMode = TextToSpeech.QUEUE_FLUSH,
+                        queueMode = queueMode,
                         queueIfNotReady = true
                     )
                     val speechRequested = spoken || ttsHelper.hasPendingOrActiveSpeech
@@ -512,6 +546,48 @@ class MyTeslaService : Service() {
         ContextCompat.checkSelfPermission(this, Manifest.permission.ACCESS_FINE_LOCATION) ==
             PackageManager.PERMISSION_GRANTED
 
+    // ---------------------------------------------------------------------
+    // v1.2.5: 차량 블루투스 연결 음성 안내
+    // ---------------------------------------------------------------------
+
+    /** A2DP 연결 직후 차량 오디오 라우팅을 위한 짧은 지연 뒤 한 번 발화하도록 예약한다. */
+    private fun scheduleBtConnectedAnnouncement() {
+        btAnnouncementRequestedAtMs = SystemClock.elapsedRealtime()
+        mainHandler.removeCallbacks(btAnnouncementRunnable)
+        btAnnouncementScheduled = true
+        mainHandler.postDelayed(btAnnouncementRunnable, BtConnectAnnouncePolicy.ANNOUNCE_DELAY_MS)
+        Log.i(TAG, "차량 BT 연결 음성 안내 예약(${BtConnectAnnouncePolicy.ANNOUNCE_DELAY_MS}ms 뒤)")
+    }
+
+    /** 차량 BT 연결 안내 문장을 기존 서비스 TtsHelper(설정의 음성·속도·볼륨/스트림)로 발화한다. */
+    private fun speakBtAnnouncementNow() {
+        if (destroyed) return
+        ttsHelper.updateSettings(prefs.ttsSettings())
+        val spoken = ttsHelper.speak(
+            getString(R.string.bt_connected_tts_message),
+            queueMode = TextToSpeech.QUEUE_FLUSH,
+            queueIfNotReady = true
+        )
+        Log.i(TAG, "차량 BT 연결 음성 안내 요청: started=$spoken, pending=${ttsHelper.hasPendingOrActiveSpeech}")
+    }
+
+    /**
+     * v1.2.5: BT 연결 안내 창 안에서 브리핑을 말하려는 경우.
+     * 예약된 안내가 아직 발화 전이면 지금 먼저 요청해 큐 맨 앞에 넣고,
+     * 브리핑은 QUEUE_ADD로 이어 말하게 한다(반환값 true).
+     */
+    private fun prepareQueueAfterBtAnnouncement(): Boolean {
+        val now = SystemClock.elapsedRealtime()
+        val inWindow = BtConnectAnnouncePolicy.isAnnouncementWindow(btAnnouncementRequestedAtMs, now)
+        if (!BtConnectAnnouncePolicy.briefingShouldQueueAfterAnnouncement(inWindow)) return false
+        if (btAnnouncementScheduled) {
+            mainHandler.removeCallbacks(btAnnouncementRunnable)
+            btAnnouncementScheduled = false
+            speakBtAnnouncementNow()
+        }
+        return true
+    }
+
     companion object {
         private const val TAG = "MyTeslaService"
 
@@ -522,6 +598,9 @@ class MyTeslaService : Service() {
 
         /** v1.2.4: 실제 차량 BT 연결 이벤트(BluetoothReceiver)에서 보낸 시작 요청임을 알리는 extra. */
         const val EXTRA_FROM_BT_CONNECT = "com.example.teslacam.extra.FROM_BT_CONNECT"
+
+        /** v1.2.5: 실제 차량 BT 연결 이벤트(BluetoothReceiver)이므로 연결 음성 안내도 발화하라는 extra. */
+        const val EXTRA_ANNOUNCE_BT_CONNECT = "com.example.teslacam.extra.ANNOUNCE_BT_CONNECT"
 
         private const val CHANNEL_ID = "mytesla_alert_channel"
         private const val NOTIFICATION_ID = 1001
@@ -557,11 +636,16 @@ class MyTeslaService : Service() {
             return elapsed in 0..START_PENDING_WINDOW_MS
         }
 
-        fun start(context: Context, fromBtConnect: Boolean = false) {
+        fun start(
+            context: Context,
+            fromBtConnect: Boolean = false,
+            announceBtConnect: Boolean = false
+        ) {
             startRequestedAtMs = SystemClock.elapsedRealtime()
             val intent = Intent(context, MyTeslaService::class.java)
                 .setAction(ACTION_START)
                 .putExtra(EXTRA_FROM_BT_CONNECT, fromBtConnect)
+                .putExtra(EXTRA_ANNOUNCE_BT_CONNECT, announceBtConnect)
             ContextCompat.startForegroundService(context, intent)
         }
 

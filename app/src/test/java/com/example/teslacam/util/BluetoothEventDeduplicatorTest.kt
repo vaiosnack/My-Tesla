@@ -79,6 +79,30 @@ class BluetoothEventDeduplicatorTest {
     }
 
     @Test
+    fun everyReconnectAfterDisconnectIsHandledExactlyOnce() {
+        // v1.2.5: 연결 → (중복) → 해제 → 재연결 → 해제 → 재연결 — 매 연결마다 정확히 1회 통과.
+        val dedupe = BluetoothEventDeduplicator()
+
+        // 1번째 연결 + 같은 연결의 ACL/A2DP/HEADSET 연속 중복
+        assertTrue(dedupe.shouldHandleConnect(car, 1_000L))
+        assertFalse(dedupe.shouldHandleConnect(car, 1_200L))
+        assertFalse(dedupe.shouldHandleConnect(car, 3_000L))
+
+        // 해제 + 같은 해제의 연속 중복
+        assertTrue(dedupe.shouldHandleDisconnect(car, 60_000L))
+        assertFalse(dedupe.shouldHandleDisconnect(car, 60_100L))
+
+        // 2번째 연결(해제 직후 곧바로 재연결)
+        assertTrue(dedupe.shouldHandleConnect(car, 61_000L))
+        assertFalse(dedupe.shouldHandleConnect(car, 61_150L))
+
+        // 해제 후 3번째 연결
+        assertTrue(dedupe.shouldHandleDisconnect(car, 120_000L))
+        assertTrue(dedupe.shouldHandleConnect(car, 121_000L))
+        assertFalse(dedupe.shouldHandleConnect(car, 121_100L))
+    }
+
+    @Test
     fun resetClearsAllMemory() {
         val dedupe = BluetoothEventDeduplicator()
         assertTrue(dedupe.shouldHandleConnect(car, 1_000L))

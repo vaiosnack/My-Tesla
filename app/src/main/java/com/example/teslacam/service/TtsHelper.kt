@@ -99,14 +99,19 @@ class TtsHelper(
     @Volatile
     private var activeUtteranceId: String? = null
 
-    @Volatile
-    private var pendingText: String? = null
+    /**
+     * v1.2.5: 엔진 초기화 전에 들어온 발화 대기 목록.
+     * 차량 BT 연결 안내(QUEUE_FLUSH) 직후 브리핑(QUEUE_ADD)이 이어 들어와도
+     * 앞 문장을 덮어쓰지 않고 순서대로 발화한다.
+     */
+    private data class PendingUtterance(
+        val text: String,
+        val queueMode: Int,
+        val volume: Float
+    )
 
-    @Volatile
-    private var pendingQueueMode: Int = TextToSpeech.QUEUE_FLUSH
-
-    @Volatile
-    private var pendingVolume: Float = 1.0f
+    private val pendingLock = Any()
+    private val pendingQueue = ArrayList<PendingUtterance>()
 
     private val hasFocus = AtomicBoolean(false)
 
@@ -122,7 +127,23 @@ class TtsHelper(
     val isReady: Boolean get() = ready && !released
 
     /** 대기 중이거나 지금 발화 중인 문장이 있는지(실제 발화가 시작됐는지 판단용). */
-    val hasPendingOrActiveSpeech: Boolean get() = pendingText != null || activeUtteranceId != null
+    val hasPendingOrActiveSpeech: Boolean
+        get() = synchronized(pendingLock) { pendingQueue.isNotEmpty() } || activeUtteranceId != null
+
+    /** v1.2.5: 엔진 초기화 전 발화 대기를 큐 규칙에 맞게 넣는다. FLUSH면 기존 대기를 비운다. */
+    private fun enqueuePending(item: PendingUtterance) {
+        synchronized(pendingLock) {
+            if (item.queueMode == TextToSpeech.QUEUE_FLUSH) pendingQueue.clear()
+            pendingQueue.add(item)
+        }
+    }
+
+    /** v1.2.5: 대기 중인 발화를 순서대로 꺼낸다. */
+    private fun drainPending(): List<PendingUtterance> = synchronized(pendingLock) {
+        val drained = pendingQueue.toList()
+        pendingQueue.clear()
+        drained
+    }
 
     /** 지금 적용된 TTS 설정. */
     val currentSettings: TtsSettings get() = settings
@@ -214,12 +235,15 @@ class TtsHelper(
             }
             listener?.onTtsReady()
 
-            val queued = pendingText
-            pendingText = null
-            if (queued != null) {
-                val utteranceId = newUtteranceId()
-                activeUtteranceId = utteranceId
-                speakNow(engine, queued, pendingQueueMode, pendingVolume, utteranceId)
+            val queued = drainPending()
+            if (queued.isNotEmpty()) {
+                queued.forEachIndexed { index, item ->
+                    val utteranceId = newUtteranceId()
+                    activeUtteranceId = utteranceId
+                    // 첫 대기는 저장된 큐 모드(보통 FLUSH), 뒤이은 대기(BT 연결 안내 뒤 브리핑)는 ADD로 이어 말한다.
+                    val mode = if (index == 0) item.queueMode else TextToSpeech.QUEUE_ADD
+                    speakNow(engine, item.text, mode, item.volume, utteranceId)
+                }
             }
         }
     }
@@ -453,9 +477,7 @@ class TtsHelper(
                 return false
             }
             if (queueIfNotReady) {
-                pendingText = text
-                pendingQueueMode = queueMode
-                pendingVolume = clampedVolume
+                enqueuePending(PendingUtterance(text, queueMode, clampedVolume))
                 listener?.onTtsQueued()
             } else {
                 listener?.onTtsError(TtsFeedback.NOT_READY)
@@ -479,9 +501,7 @@ class TtsHelper(
                 // 그 사이 엔진이 재초기화됨 → 준비되면 읽도록 대기에 넣는다.
                 if (activeUtteranceId == utteranceId) activeUtteranceId = null
                 if (!initFailed) {
-                    pendingText = text
-                    pendingQueueMode = queueMode
-                    pendingVolume = volume
+                    enqueuePending(PendingUtterance(text, queueMode, volume))
                     listener?.onTtsQueued()
                 } else {
                     listener?.onTtsError(TtsFeedback.NOT_READY)
@@ -588,7 +608,7 @@ class TtsHelper(
         released = true
         engineGeneration.next()
         ready = false
-        pendingText = null
+        synchronized(pendingLock) { pendingQueue.clear() }
         activeUtteranceId = null
         abandonFocusIfHeld()
         val old = tts
